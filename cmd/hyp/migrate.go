@@ -7,14 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/maoxiaoyue/hypgo/pkg/migrate"
-	"github.com/maoxiaoyue/hypgo/pkg/secret"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 var migrateCmd = &cobra.Command{
@@ -40,9 +39,16 @@ Subcommands:
 The snapshot is stored at .hyp/schema_snapshot.json by default and records
 the dialect it was taken with.
 
+The SQL dialect follows database.driver in the project's config; both commands
+run from the project root (the nearest go.mod going up).
+
+Indexes and foreign keys are not handled: bun's struct tags do not describe
+indexes, and its CREATE TABLE only emits foreign keys on request. Write those
+as manual migrations.
+
 Examples:
-  hyp migrate diff                    Generate PostgreSQL migration
-  hyp migrate diff --dialect mysql    Generate MySQL migration
+  hyp migrate diff                    Generate a migration for the configured driver
+  hyp migrate diff --dry-run          Show the SQL without writing anything
   hyp migrate snapshot                Save current schema snapshot`,
 	RunE: requireSubcommand,
 }
@@ -58,7 +64,13 @@ hyp api call migrate.GlobalRegistry().Register in init()), so this command runs
 the project (go run <pkg>) with HYPGO_MIGRATE_OUT and HYPGO_MIGRATE_DIALECT set:
 server.Start() writes the registered schema and returns without listening.
 Anything main() does before Start() (loading config, connecting to the database)
-still runs.
+still runs. A program that never reaches Start() is stopped after --timeout.
+
+Dialect: without --dialect it is the project's database.driver (config.yaml,
+config/config.yaml, ... or $HYPGO_DATABASE_DRIVER), then the dialect of the
+existing snapshot, then postgres; the one in use is printed. With --dialect, a
+value that differs from the configured driver is an error that lists the
+options (--ignore-config-driver is one of them).
 
 Detected change types:
   - AddTable / DropTable          Model added / removed (removing the last model drops its table too)
@@ -79,7 +91,8 @@ changes, adding a NOT NULL column without DEFAULT to an existing table) make dif
 fail without writing anything unless --allow-destructive is given.
 Risky changes lose no data but fail when existing rows do not satisfy them
 (SET NOT NULL on a column holding NULLs, ADD UNIQUE over duplicates); they need
---allow-risky. On MySQL a failed statement leaves the earlier ones applied (DDL
+--allow-risky. A UNIQUE constraint on a nullable column added in the same diff is
+not risky. Both kinds are reported together. On MySQL a failed statement leaves the earlier ones applied (DDL
 cannot be rolled back there), so check the data before running the migration.
 Changes that cannot be expressed in SQL (primary key changes, adding/removing
 SERIAL on PostgreSQL) also fail; the snapshot is only updated when every change
@@ -89,11 +102,14 @@ Files are named <YYYYMMDDhhmmss>_<name>.up.sql / .down.sql (golang-migrate).
 PostgreSQL files are wrapped in BEGIN; ... COMMIT;.
 
 Flags:
-  -d, --dialect             postgres (postgresql, pg) or mysql (mariadb); default postgres
+  -d, --dialect             postgres (postgresql, pg) or mysql (mariadb, tidb); default: the configured driver
+      --ignore-config-driver  Accept a --dialect that differs from database.driver
   -o, --output              Output directory for migration files (default: migrations/)
   -s, --snapshot            Snapshot file path (default: .hyp/schema_snapshot.json)
   -p, --pkg                 Main package to run (default: .)
   -n, --name                Migration name used in the file names (default: auto)
+      --dry-run             Print the changes and the SQL; write no files, leave the snapshot
+      --timeout             How long the project may run before it is stopped (default: 1m)
       --allow-destructive   Allow DROP TABLE / DROP COLUMN / narrowing type changes
       --allow-risky         Allow SET NOT NULL / ADD UNIQUE on existing tables
 
@@ -103,8 +119,8 @@ changes without --allow-destructive, on risky changes without --allow-risky, and
 on changes that cannot be expressed.
 
 Examples:
-  hyp migrate diff                              PostgreSQL, default paths
-  hyp migrate diff --dialect mysql              MySQL dialect
+  hyp migrate diff                              The configured driver, default paths
+  hyp migrate diff --dry-run                    Preview the SQL
   hyp migrate diff -n add_user_bio              migrations/<ts>_add_user_bio.up.sql
   hyp migrate diff -o db/migrations/ -d mysql   Custom output directory`,
 	Args:         cobra.NoArgs,
@@ -124,15 +140,20 @@ Run this command to establish or reset the baseline after:
   - Resolving merge conflicts in the snapshot file
   - Upgrading from an older hyp migrate snapshot format
 
-Column types depend on the dialect, so use the same --dialect as for diff.
+Column types depend on the dialect; it is chosen the same way as for diff.
 The snapshot is stored as JSON at .hyp/schema_snapshot.json by default.
+
+Changes that "hyp migrate diff" has not turned into a migration yet are absorbed
+into the new baseline: they will never produce SQL. The command lists them.
 
 Like "diff", this runs the project (go run <pkg>) to read the registered models.
 
 Flags:
-  -d, --dialect    postgres (postgresql, pg) or mysql (mariadb); default postgres
-  -s, --snapshot   Snapshot file path (default: .hyp/schema_snapshot.json)
-  -p, --pkg        Main package to run (default: .)
+  -d, --dialect               postgres (postgresql, pg) or mysql (mariadb, tidb); default: the configured driver
+      --ignore-config-driver  Accept a --dialect that differs from database.driver
+  -s, --snapshot              Snapshot file path (default: .hyp/schema_snapshot.json)
+  -p, --pkg                   Main package to run (default: .)
+      --timeout               How long the project may run before it is stopped (default: 1m)
 
 Examples:
   hyp migrate snapshot
@@ -143,50 +164,201 @@ Examples:
 }
 
 func init() {
-	migrateDiffCmd.Flags().StringP("dialect", "d", "postgres", "SQL dialect: postgres or mysql")
+	for _, c := range []*cobra.Command{migrateDiffCmd, migrateSnapshotCmd} {
+		c.Flags().StringP("dialect", "d", "", "SQL dialect: postgres or mysql (default: the project's database.driver)")
+		c.Flags().Bool("ignore-config-driver", false, "Accept a --dialect that differs from database.driver")
+		c.Flags().StringP("snapshot", "s", ".hyp/schema_snapshot.json", "Snapshot file path")
+		c.Flags().StringP("pkg", "p", ".", "Main package to run")
+		c.Flags().Duration("timeout", defaultCollectTimeout, "How long the project may run before it is stopped (compilation not included)")
+	}
 	migrateDiffCmd.Flags().StringP("output", "o", "migrations/", "Output directory for migration files")
-	migrateDiffCmd.Flags().StringP("snapshot", "s", ".hyp/schema_snapshot.json", "Snapshot file path")
-	migrateDiffCmd.Flags().StringP("pkg", "p", ".", "Main package to run")
 	migrateDiffCmd.Flags().StringP("name", "n", "auto", "Migration name used in the file names")
+	migrateDiffCmd.Flags().Bool("dry-run", false, "Print the changes and the SQL without writing anything")
 	migrateDiffCmd.Flags().Bool("allow-destructive", false, "Allow DROP TABLE / DROP COLUMN / narrowing type changes")
 	migrateDiffCmd.Flags().Bool("allow-risky", false, "Allow SET NOT NULL / ADD UNIQUE on existing tables")
-
-	migrateSnapshotCmd.Flags().StringP("dialect", "d", "postgres", "SQL dialect: postgres or mysql")
-	migrateSnapshotCmd.Flags().StringP("snapshot", "s", ".hyp/schema_snapshot.json", "Snapshot file path")
-	migrateSnapshotCmd.Flags().StringP("pkg", "p", ".", "Main package to run")
 
 	migrateCmd.AddCommand(migrateDiffCmd)
 	migrateCmd.AddCommand(migrateSnapshotCmd)
 }
 
+// migrateTarget 一次 hyp migrate 的對象：專案根目錄、要執行的套件、快照與方言
+type migrateTarget struct {
+	root, pkg, snapshotPath, dialect string
+	snapshot                         *migrate.Snapshot
+}
+
+// resolveMigrateTarget 決定專案根目錄、路徑與方言，並載入快照。
+// 路徑的預設值以專案根目錄為準（先前以工作目錄為準：在子目錄執行回 "no Go files"）；
+// 使用者給的相對路徑仍相對於工作目錄
+func resolveMigrateTarget(cmd *cobra.Command) (*migrateTarget, error) {
+	root, err := requireModuleRoot()
+	if err != nil {
+		return nil, err
+	}
+	t := &migrateTarget{root: root, pkg: "."}
+	if cmd.Flags().Changed("pkg") {
+		t.pkg, _ = cmd.Flags().GetString("pkg")
+		if strings.HasPrefix(t.pkg, ".") { // 相對路徑：改成相對於專案根目錄
+			abs, err := filepath.Abs(t.pkg)
+			if err != nil {
+				return nil, err
+			}
+			rel, err := filepath.Rel(root, abs)
+			if err != nil {
+				return nil, err
+			}
+			t.pkg = "./" + filepath.ToSlash(rel)
+		}
+	}
+	if t.snapshotPath, err = migratePath(cmd, root, "snapshot"); err != nil {
+		return nil, err
+	}
+	if t.snapshot, err = migrate.LoadSnapshot(t.snapshotPath); err != nil {
+		return nil, fmt.Errorf("failed to load snapshot: %w", err)
+	}
+
+	flag, _ := cmd.Flags().GetString("dialect")
+	ignore, _ := cmd.Flags().GetBool("ignore-config-driver")
+	driver, source := projectDatabaseDriver(root)
+	snapDialect := ""
+	if len(t.snapshot.Tables) > 0 {
+		snapDialect = t.snapshot.Dialect
+	}
+	dialect, why, err := resolveMigrateDialect(flag, driver, source, snapDialect, ignore)
+	if err != nil {
+		return nil, err
+	}
+	t.dialect = dialect
+	fmt.Fprintf(cmd.OutOrStdout(), "Dialect: %s (%s)\n", dialect, why)
+	return t, nil
+}
+
+// migratePath 回傳路徑旗標的絕對路徑：沒給時是專案根目錄下的預設位置，給了則相對於工作目錄
+func migratePath(cmd *cobra.Command, root, flag string) (string, error) {
+	v, _ := cmd.Flags().GetString(flag)
+	if !cmd.Flags().Changed(flag) {
+		return filepath.Join(root, filepath.FromSlash(v)), nil
+	}
+	return filepath.Abs(v)
+}
+
+// showPath 把路徑顯示成相對於工作目錄的形式（做不到時原樣顯示）
+func showPath(path string) string {
+	if wd, err := os.Getwd(); err == nil {
+		if rel, err := filepath.Rel(wd, path); err == nil {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return path
+}
+
+// projectDatabaseDriver 讀專案設定的 database.driver（位置與 hypgo.New() 找設定檔的順序相同，
+// $HYPGO_DATABASE_DRIVER 優先）；source 說明出處。讀不到或不是認得的 driver 時回空字串。
+// 只讀這一個鍵，不經 config.LoadConfig：不必解密機密值，設定檔其他地方有問題也不影響
+func projectDatabaseDriver(root string) (driver, source string) {
+	known := func(d string) bool {
+		switch strings.ToLower(strings.TrimSpace(d)) {
+		case "postgres", "postgresql", "pg", "mysql", "mariadb", "tidb":
+			return true
+		}
+		return false
+	}
+	const envKey = "HYPGO_DATABASE_DRIVER"
+	if v := strings.TrimSpace(os.Getenv(envKey)); known(v) {
+		return v, "$" + envKey
+	}
+	for _, rel := range restartConfigPaths {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			continue
+		}
+		var cfg struct {
+			Database struct {
+				Driver string `yaml:"driver"`
+			} `yaml:"database"`
+		}
+		if yaml.Unmarshal(data, &cfg) == nil && known(cfg.Database.Driver) {
+			return strings.TrimSpace(cfg.Database.Driver), "database.driver in " + rel
+		}
+		return "", ""
+	}
+	return "", ""
+}
+
+// resolveMigrateDialect 決定要用的方言與依據：--dialect → 設定檔的 driver → 既有快照的方言 → postgres。
+// 先前沒給 --dialect 一律 postgres：driver 是 mysql 的專案拿到 BIGSERIAL、雙引號與 BEGIN/COMMIT，
+// 快照也記成 postgres，exit 0。
+// --dialect 與設定的 driver 不同時回錯並列出選項，由使用者決定（ignoreConfig 為 true 時照 --dialect）
+func resolveMigrateDialect(flag, driver, driverSource, snapshotDialect string, ignoreConfig bool) (dialect, why string, err error) {
+	configured := ""
+	if driver != "" {
+		configured = migrate.DialectForDriver(driver)
+	}
+	if strings.TrimSpace(flag) != "" {
+		d, err := migrate.NormalizeDialect(flag)
+		if err != nil {
+			return "", "", err
+		}
+		if configured != "" && configured != d && !ignoreConfig {
+			return "", "", fmt.Errorf(`--dialect does not match the project's database driver (nothing was written)
+
+  --dialect          %s  → %s SQL
+  configured driver  %s  → %s SQL   (%s)
+
+A migration is written for one database. %s SQL applied to a %s database fails:
+column types, identifier quoting and transaction handling differ.
+
+Choose one:
+  1. Follow the config:     drop --dialect (or pass --dialect %s)
+  2. The config is wrong:   set database.driver to %s, then run the command again
+  3. This is intentional (for example a migration for another environment):
+                            add --ignore-config-driver
+
+The snapshot records the dialect it was taken with, so options 1 and 3 keep
+separate baselines; give each its own --snapshot file if you need both`,
+				flag, d, driver, configured, driverSource, d, configured, configured, d)
+		}
+		if configured != "" && configured != d {
+			return d, fmt.Sprintf("--dialect; the configured driver %q is ignored", driver), nil
+		}
+		return d, "--dialect", nil
+	}
+	if configured != "" {
+		return configured, driverSource, nil
+	}
+	if snapshotDialect != "" {
+		if d, err := migrate.NormalizeDialect(snapshotDialect); err == nil {
+			return d, "the dialect of the existing snapshot; no database.driver found in the config", nil
+		}
+	}
+	return migrate.DialectPostgres, "default; no database.driver found in the config and no snapshot", nil
+}
+
 func runMigrateDiff(cmd *cobra.Command, args []string) error {
-	dialectFlag, _ := cmd.Flags().GetString("dialect")
-	outputDir, _ := cmd.Flags().GetString("output")
-	snapshotPath, _ := cmd.Flags().GetString("snapshot")
-	pkg, _ := cmd.Flags().GetString("pkg")
 	name, _ := cmd.Flags().GetString("name")
+	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	allowDestructive, _ := cmd.Flags().GetBool("allow-destructive")
 	allowRisky, _ := cmd.Flags().GetBool("allow-risky")
 	out := cmd.OutOrStdout()
 
-	// 先前未驗證：pg 會產生 PostgreSQL 引號搭配 MySQL 型別
-	dialect, err := migrate.NormalizeDialect(dialectFlag)
+	t, err := resolveMigrateTarget(cmd)
 	if err != nil {
 		return err
 	}
-
-	// 載入快照
-	snapshot, err := migrate.LoadSnapshot(snapshotPath)
+	outputDir, err := migratePath(cmd, t.root, "output")
 	if err != nil {
-		return fmt.Errorf("failed to load snapshot: %w", err)
+		return err
 	}
+	dialect, snapshot := t.dialect, t.snapshot
 	if err := snapshot.CheckDialect(dialect); err != nil {
-		return fmt.Errorf("%s: %w", snapshotPath, err)
+		return fmt.Errorf("%s: %w\nif the database really is %s, make sure it matches the models and rebuild the baseline with hyp migrate snapshot; "+
+			"to keep the snapshot's dialect, pass --dialect %s (with --ignore-config-driver when the config says otherwise)",
+			showPath(t.snapshotPath), err, dialect, snapshot.Dialect)
 	}
 
 	// 先前讀 hyp 自己行程的 GlobalRegistry——使用者的 model 從不在這裡註冊，
 	// 永遠印「No models registered」並 exit 0。改為實際執行專案取得已註冊的 models
-	tables, err := collectProjectTables(cmd, pkg, dialect)
+	tables, err := collectProjectTables(cmd, t.root, t.pkg, dialect)
 	if err != nil {
 		return err
 	}
@@ -219,40 +391,51 @@ func runMigrateDiff(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// 破壞性變更須明確允許
 	var destructive []string
 	for _, c := range changes {
 		if reason := c.Destructive(); reason != "" {
 			destructive = append(destructive, reason)
 		}
 	}
-	if len(destructive) > 0 {
-		if !allowDestructive {
-			return fmt.Errorf("refusing to generate a destructive migration (nothing was written):\n  - %s\n"+
-				"if this is intended, re-run with --allow-destructive; for renames see the hints above",
-				strings.Join(destructive, "\n  - "))
+	risky := migrate.Risks(changes)
+	mysqlNote := ""
+	if len(risky) > 0 && dialect == migrate.DialectMySQL {
+		mysqlNote = "\nMySQL cannot roll back DDL: if one statement fails, the statements before it stay applied"
+	}
+	list := func(items []string) string { return "\n  - " + strings.Join(items, "\n  - ") }
+
+	if dryRun {
+		if len(destructive) > 0 {
+			fmt.Fprintf(out, "Destructive (needs --allow-destructive):%s\n", list(destructive))
 		}
-		fmt.Fprintf(out, "Warning: destructive changes allowed by --allow-destructive:\n  - %s\n", strings.Join(destructive, "\n  - "))
+		if len(risky) > 0 {
+			fmt.Fprintf(out, "Can fail on existing data (needs --allow-risky):%s%s\n", list(risky), mysqlNote)
+		}
+		fmt.Fprintf(out, "\n-- up\n%s\n-- down\n%s\nDry run: no files were written and the snapshot is unchanged.\n", up, down)
+		return nil
 	}
 
-	// 儲存到檔案
-	var risky []string
-	for _, c := range changes {
-		if reason := c.Risky(); reason != "" {
-			risky = append(risky, reason)
-		}
+	// 破壞性與有風險的變更須明確允許；兩類一次回報。
+	// 先前分兩輪：加了 --allow-destructive 再跑才知道還需要 --allow-risky
+	var refused, flags []string
+	if len(destructive) > 0 && !allowDestructive {
+		refused = append(refused, "destructive (data is lost):"+list(destructive))
+		flags = append(flags, "--allow-destructive")
+	}
+	if len(risky) > 0 && !allowRisky {
+		refused = append(refused, "can fail on existing data (check or backfill it first):"+list(risky)+mysqlNote)
+		flags = append(flags, "--allow-risky")
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("refusing to generate this migration (nothing was written):\n%s\n"+
+			"if this is intended, re-run with %s; for renames see the hints above",
+			strings.Join(refused, "\n"), strings.Join(flags, " "))
+	}
+	if len(destructive) > 0 {
+		fmt.Fprintf(out, "Warning: destructive changes allowed by --allow-destructive:%s\n", list(destructive))
 	}
 	if len(risky) > 0 {
-		note := ""
-		if dialect == migrate.DialectMySQL {
-			note = "\nMySQL cannot roll back DDL: if one statement fails, the statements before it stay applied"
-		}
-		if !allowRisky {
-			return fmt.Errorf("refusing to generate a migration that can fail on existing data (nothing was written):\n  - %s%s\n"+
-				"check or backfill the data first, then re-run with --allow-risky",
-				strings.Join(risky, "\n  - "), note)
-		}
-		fmt.Fprintf(out, "Warning: changes that fail on non-conforming data, allowed by --allow-risky:\n  - %s%s\n", strings.Join(risky, "\n  - "), note)
+		fmt.Fprintf(out, "Warning: changes that fail on non-conforming data, allowed by --allow-risky:%s%s\n", list(risky), mysqlNote)
 	}
 
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
@@ -275,28 +458,24 @@ func runMigrateDiff(cmd *cobra.Command, args []string) error {
 		undo()
 		return fmt.Errorf("failed to write down migration: %w", err)
 	}
-	if err := migrate.SaveSnapshot(snapshotPath, tables, dialect); err != nil {
+	if err := migrate.SaveSnapshot(t.snapshotPath, tables, dialect); err != nil {
 		undo()
 		return fmt.Errorf("failed to save snapshot (the migration files were removed): %w", err)
 	}
 
-	fmt.Fprintf(out, "\nMigration files generated:\n  UP:   %s\n  DOWN: %s\n", upFile, downFile)
-	fmt.Fprintf(out, "Snapshot updated: %s\n", snapshotPath)
+	fmt.Fprintf(out, "\nMigration files generated:\n  UP:   %s\n  DOWN: %s\n", showPath(upFile), showPath(downFile))
+	fmt.Fprintf(out, "Snapshot updated: %s\n", showPath(t.snapshotPath))
 
 	return nil
 }
 
 func runMigrateSnapshot(cmd *cobra.Command, args []string) error {
-	dialectFlag, _ := cmd.Flags().GetString("dialect")
-	snapshotPath, _ := cmd.Flags().GetString("snapshot")
-	pkg, _ := cmd.Flags().GetString("pkg")
 	out := cmd.OutOrStdout()
-
-	dialect, err := migrate.NormalizeDialect(dialectFlag)
+	t, err := resolveMigrateTarget(cmd)
 	if err != nil {
 		return err
 	}
-	tables, err := collectProjectTables(cmd, pkg, dialect)
+	tables, err := collectProjectTables(cmd, t.root, t.pkg, t.dialect)
 	if err != nil {
 		return err
 	}
@@ -305,41 +484,52 @@ func runMigrateSnapshot(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if err := migrate.SaveSnapshot(snapshotPath, tables, dialect); err != nil {
+	// 重設基準會吸收還沒產生 migration 的變更：之後 diff 回報沒有變更，那些變更不會再有 SQL。
+	// 這是這個命令的用途，但先前完全沒有提示，容易被當成「存檔」
+	if old := t.snapshot; len(old.Tables) > 0 && old.CheckDialect(t.dialect) == nil {
+		if pending := migrate.Diff(tables, old); len(pending) > 0 {
+			fmt.Fprintf(out, "Warning: %d change(s) had no migration yet and are now part of the baseline; hyp migrate diff will not generate SQL for them:\n", len(pending))
+			for _, c := range pending {
+				fmt.Fprintf(out, "  • %s\n", c.String())
+			}
+			fmt.Fprintln(out, "If the database does not have them yet, restore the snapshot file (git checkout) and run hyp migrate diff instead.")
+		}
+	}
+
+	if err := migrate.SaveSnapshot(t.snapshotPath, tables, t.dialect); err != nil {
 		return fmt.Errorf("failed to save snapshot: %w", err)
 	}
 
-	fmt.Fprintf(out, "Snapshot saved: %s (%d tables, %s)\n", snapshotPath, len(tables), dialect)
+	fmt.Fprintf(out, "Snapshot saved: %s (%d tables, %s)\n", showPath(t.snapshotPath), len(tables), t.dialect)
 	return nil
 }
 
 const noModelsHint = "No models registered. Register them in your app, e.g. in the models package:\n" +
 	"  func init() { migrate.GlobalRegistry().Register((*User)(nil)) }"
 
-// collectProjectTables 以 HYPGO_MIGRATE_OUT / HYPGO_MIGRATE_DIALECT 執行 go run <pkg>，
-// 讀回 server.Start() 寫出的 model schema。專案輸出一律導到 stderr
-func collectProjectTables(cmd *cobra.Command, pkg, dialect string) ([]migrate.TableSchema, error) {
-	tmp, err := os.CreateTemp("", "hypgo-migrate-*.json")
+// collectProjectTables 在專案根目錄編譯並以 HYPGO_MIGRATE_OUT / HYPGO_MIGRATE_DIALECT 執行 pkg，
+// 讀回 server.Start() 寫出的 model schema。執行有時間上限（--timeout），專案的輸出只在失敗時顯示。
+// 先前是沒有逾時的 go run：main() 到不了 server.Start() 的程式（gRPC 專案、先阻塞的 main）讓命令永遠不結束
+func collectProjectTables(cmd *cobra.Command, root, pkg, dialect string) ([]migrate.TableSchema, error) {
+	out, cleanup, err := manifestTempFile() // 由專案建立；存在與否用來判斷 server.Start() 是否被呼叫
 	if err != nil {
 		return nil, err
 	}
-	out := tmp.Name()
-	tmp.Close()
-	os.Remove(out) // 由專案建立；存在與否用來判斷 server.Start() 是否被呼叫
-	defer os.Remove(out)
+	defer cleanup()
 
-	run := exec.CommandContext(cmd.Context(), "go", "run", pkg)
-	// 只為取得 model，不解密 ${secret:name}：CI 不需要持有解密金鑰
-	run.Env = append(os.Environ(), migrate.SchemaOutEnv+"="+out, migrate.SchemaDialectEnv+"="+dialect, secret.OptionalEnv+"=1")
-	run.Stdout, run.Stderr = os.Stderr, os.Stderr
-	runErr := run.Run()
+	runErr := runToCollect(cmd, root, pkg,
+		[]string{migrate.SchemaOutEnv + "=" + out, migrate.SchemaDialectEnv + "=" + dialect},
+		fmt.Sprintf("With %s set, server.Start() writes the registered models and returns; a program that never reaches it keeps running "+
+			"(a gRPC project, or a main() that blocks first). Such a program can call migrate.WriteSchemaFile(os.Getenv(%q)) itself and exit; "+
+			"use --timeout if it only needs longer", migrate.SchemaOutEnv, migrate.SchemaOutEnv),
+		"main() is run to collect the models, so it has to get to server.Start() without a database or other services being reachable")
 
 	data, err := os.ReadFile(out)
 	if errors.Is(err, os.ErrNotExist) {
 		if runErr != nil {
-			return nil, fmt.Errorf("go run %s: %w", pkg, runErr)
+			return nil, runErr
 		}
-		return nil, fmt.Errorf("go run %s finished without calling server.Start(), so no models were collected; "+
+		return nil, fmt.Errorf("%s finished without calling server.Start(), so no models were collected; "+
 			"projects without an HTTP server can call migrate.WriteSchemaFile(os.Getenv(%q)) themselves", pkg, migrate.SchemaOutEnv)
 	}
 	if err != nil {
@@ -357,7 +547,7 @@ func collectProjectTables(cmd *cobra.Command, pkg, dialect string) ([]migrate.Ta
 		return nil, fmt.Errorf("scanning models: %s", file.Error)
 	}
 	if runErr != nil {
-		return nil, fmt.Errorf("go run %s: %w", pkg, runErr)
+		return nil, runErr
 	}
 	if file.Format != migrate.SchemaFileFormat || file.Dialect != dialect {
 		return nil, fmt.Errorf("the project's hypgo module wrote schema format %d / dialect %q, want %d / %q; "+

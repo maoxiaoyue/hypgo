@@ -258,11 +258,14 @@ func (s *Server) Start() error {
 	// hyp migrate diff / snapshot 以 HYPGO_MIGRATE_OUT 執行專案：此時 models 已在 init 註冊完，
 	// 寫出 GlobalRegistry 的 schema 後即返回，不寫 PID 檔、不開始監聽
 	if out := os.Getenv(migrate.SchemaOutEnv); out != "" {
+		// 先前不說明就返回：變數留在環境裡時，服務印完自己的啟動訊息便結束（exit 0），沒有監聽
+		fmt.Fprintf(os.Stderr, "hypgo: $%s is set: writing the model schema to %s and returning without starting the server (the variable is for hyp migrate; unset it to run the server)\n", migrate.SchemaOutEnv, out)
 		return migrate.WriteSchemaFile(out)
 	}
 	// hyp context 以 HYPGO_MANIFEST_OUT 執行專案：此時路由已註冊完，寫出 manifest 後即返回，
 	// 不寫 PID 檔、不開始監聽，也不動 .hyp/context.yaml
 	if out := os.Getenv(manifest.ManifestOutEnv); out != "" {
+		fmt.Fprintf(os.Stderr, "hypgo: $%s is set: writing the manifest to %s and returning without starting the server (the variable is for hyp context / hyp lint; unset it to run the server)\n", manifest.ManifestOutEnv, out)
 		return manifest.NewAutoSync(manifest.AutoSyncConfig{
 			Enabled: true, Path: out, Format: "json", DisableLLMAutoDiscovery: true,
 		}, s.router, s.config, s.logger).Sync()

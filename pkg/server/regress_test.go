@@ -480,3 +480,30 @@ func TestStartMigrateOutWritesSchema(t *testing.T) {
 		t.Error("PID file written in migrate-out mode")
 	}
 }
+
+// TestStartSaysWhyItDidNotListen：HYPGO_MIGRATE_OUT / HYPGO_MANIFEST_OUT 讓 Start 不監聽就返回時，在 stderr 說明原因。
+// 先前不說明：變數留在環境裡時，服務印完自己的啟動訊息便結束（exit 0）
+func TestStartSaysWhyItDidNotListen(t *testing.T) {
+	for _, env := range []string{"HYPGO_MIGRATE_OUT", "HYPGO_MANIFEST_OUT"} {
+		t.Run(env, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Setenv(env, filepath.Join(t.TempDir(), "out.json"))
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := os.Stderr
+			os.Stderr = w
+			startErr := New(regressCfg("127.0.0.1:0"), logger.NewLogger()).Start()
+			os.Stderr = old
+			w.Close()
+			data, _ := io.ReadAll(r)
+			if startErr != nil {
+				t.Fatal(startErr)
+			}
+			if msg := string(data); !strings.Contains(msg, env) || !strings.Contains(msg, "without starting the server") {
+				t.Errorf("stderr = %q", msg)
+			}
+		})
+	}
+}

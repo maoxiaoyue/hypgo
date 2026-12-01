@@ -351,7 +351,7 @@ func main() {
 // TestMigrateDiffValidatesDialectAndSnapshot 迴歸測試（B）：--dialect 不分大小寫驗證；快照的方言 / 格式不符時失敗。
 // 歷史 bug：--dialect 未驗證（pg 得到 PostgreSQL 引號搭配 MySQL 型別）；快照不記錄方言，換方言後每欄都被當成變更
 func TestMigrateDiffValidatesDialectAndSnapshot(t *testing.T) {
-	t.Chdir(t.TempDir())
+	airulesProject(t) // 只有 go.mod 的專案：hyp migrate 以專案根目錄為準
 	for _, sub := range []string{"diff", "snapshot"} {
 		if err := runHyp(t, "migrate", sub, "--dialect", "oracle"); err == nil || !strings.Contains(err.Error(), "unsupported dialect") {
 			t.Errorf("hyp migrate %s --dialect oracle: err = %v, want unsupported dialect", sub, err)
