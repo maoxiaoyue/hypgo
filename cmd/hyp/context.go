@@ -130,6 +130,16 @@ func collectTimeout(cmd *cobra.Command) time.Duration {
 //     它啟動的程式留在背景）
 //   - 專案的輸出只在失敗時印出。先前每次都印出 "starting on :8080 ..."
 func runForManifest(cmd *cobra.Command, dir, pkg, out string) error {
+	return runToCollect(cmd, dir, pkg, []string{manifest.ManifestOutEnv + "=" + out},
+		fmt.Sprintf("With %s set, server.Start() writes the manifest and returns; "+
+			"a program that never reaches it keeps running (a gRPC project, or a main() that blocks first). "+
+			"Use --no-refresh to check the existing manifest, or --timeout if the program needs longer", manifest.ManifestOutEnv),
+		"main() is run to collect the routes, so it has to get to server.Start() without a database or other services being reachable")
+}
+
+// runToCollect 編譯 pkg 並以 env 執行它（hyp context / lint / migrate 共用）；
+// timeoutHint 與 failHint 接在逾時、失敗的錯誤訊息後面
+func runToCollect(cmd *cobra.Command, dir, pkg string, env []string, timeoutHint, failHint string) error {
 	tmp, err := os.MkdirTemp("", "hypgo-collect-*")
 	if err != nil {
 		return err
@@ -154,21 +164,18 @@ func runForManifest(cmd *cobra.Command, dir, pkg, out string) error {
 	defer cancel()
 	run := exec.CommandContext(ctx, bin)
 	run.Dir = dir
-	// 只為取得路由，不解密 ${secret:name}：CI 不需要持有解密金鑰
-	run.Env = append(os.Environ(), manifest.ManifestOutEnv+"="+out, secret.OptionalEnv+"=1")
+	// 只為取得路由 / model，不解密 ${secret:name}：CI 不需要持有解密金鑰
+	run.Env = append(append(os.Environ(), env...), secret.OptionalEnv+"=1")
 	run.Stdout, run.Stderr = &output, &output
 	run.WaitDelay = 5 * time.Second
 	err = run.Run()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		os.Stderr.Write(output.Bytes())
-		return fmt.Errorf("%s was still running after %s and was stopped. With %s set, server.Start() writes the manifest and returns; "+
-			"a program that never reaches it keeps running (a gRPC project, or a main() that blocks first). "+
-			"Use --no-refresh to check the existing manifest, or --timeout if the program needs longer", pkg, timeout, manifest.ManifestOutEnv)
+		return fmt.Errorf("%s was still running after %s and was stopped. %s", pkg, timeout, timeoutHint)
 	}
 	if err != nil {
 		os.Stderr.Write(output.Bytes())
-		return fmt.Errorf("%s exited with an error (%w); its output is above and its own log file may have the reason. "+
-			"main() is run to collect the routes, so it has to get to server.Start() without a database or other services being reachable", pkg, err)
+		return fmt.Errorf("%s exited with an error (%w); its output is above and its own log file may have the reason. %s", pkg, err, failHint)
 	}
 	return nil
 }

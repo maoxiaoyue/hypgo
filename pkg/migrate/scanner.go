@@ -20,13 +20,13 @@ const (
 )
 
 // NormalizeDialect 正規化方言名稱（不分大小寫）：postgres / postgresql / pg → postgres，
-// mysql / mariadb → mysql，空字串 → postgres；其餘回錯。
+// mysql / mariadb / tidb → mysql，空字串 → postgres；其餘回錯。
 // 先前未驗證，`pg` 會產生 PostgreSQL 引號搭配 MySQL 型別
 func NormalizeDialect(name string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "postgres", "postgresql", "pg":
 		return DialectPostgres, nil
-	case "mysql", "mariadb":
+	case "mysql", "mariadb", "tidb": // tidb：設定檔的 driver 接受它，-d tidb 先前回 unsupported
 		return DialectMySQL, nil
 	}
 	return "", fmt.Errorf("unsupported dialect %q (use postgres or mysql)", name)

@@ -277,6 +277,39 @@ func (c Change) Risky() string {
 	return ""
 }
 
+// Risks 回傳 changes 之中可能在既有資料上失敗的變更（各一行原因）。
+// 與逐一呼叫 Change.Risky 的差別：UNIQUE 約束含同一次新增的可空、無 DEFAULT 欄位時不算——
+// 既有資料列在那一欄全是 NULL，約束不可能失敗。先前在既有的 model 加一個 bun:",unique" 欄位就要 --allow-risky
+func Risks(changes []Change) []string {
+	allNull := make(map[string]bool) // table + "\x00" + column
+	for _, c := range changes {
+		if c.Type == AddColumn && c.Column != nil && !c.Column.NotNull && c.Column.Default == "" &&
+			!c.Column.AutoIncrement && !c.Column.Identity {
+			allNull[c.Table+"\x00"+c.Column.Name] = true
+		}
+	}
+	var out []string
+	for _, c := range changes {
+		reason := c.Risky()
+		if reason == "" {
+			continue
+		}
+		if c.Type == AddUnique {
+			safe := false
+			for _, col := range c.Unique.Columns {
+				if allNull[c.Table+"\x00"+col] {
+					safe = true
+				}
+			}
+			if safe {
+				continue
+			}
+		}
+		out = append(out, reason)
+	}
+	return out
+}
+
 var (
 	spaceRe   = regexp.MustCompile(`\s+`)
 	decimalRe = regexp.MustCompile(`^(?:DECIMAL|NUMERIC|DEC)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)$`)
