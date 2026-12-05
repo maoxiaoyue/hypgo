@@ -67,6 +67,8 @@ func lintRoutes(r *router.Router, reg *schema.Registry) *LintReport {
 	rep := &LintReport{}
 	seen := make(map[string]bool)
 	registered := make(map[string]bool)
+	exempt := r.NoSchemaRoutes()
+	usedExempt := make(map[string]bool)
 
 	for _, ri := range r.Routes() {
 		registered[ri.Method+" "+ri.Path] = true
@@ -81,9 +83,15 @@ func lintRoutes(r *router.Router, reg *schema.Registry) *LintReport {
 			continue
 		}
 		seen[key] = true
-		rep.Total++
 
 		s, ok := reg.Get(ri.Method, ri.Path)
+		// router.NoSchema 宣告的路由：不回報、不算進覆蓋率，列在 Exempt
+		if reason, isExempt := exempt[key]; isExempt && !ok {
+			usedExempt[key] = true
+			rep.Exempt = append(rep.Exempt, LintExempt{Route: key, Reason: reason})
+			continue
+		}
+		rep.Total++
 		if !ok {
 			rep.Warnings = append(rep.Warnings, LintWarning{
 				Route:   key,
@@ -130,6 +138,19 @@ func lintRoutes(r *router.Router, reg *schema.Registry) *LintReport {
 			})
 		}
 	}
+
+	// 對不上任何「沒有 Schema 的路由」的 NoSchema 宣告：路由已移除、路徑寫錯，或後來補了 Schema。
+	// 資訊級，提醒把宣告拿掉
+	for key := range exempt {
+		if !usedExempt[key] {
+			rep.Warnings = append(rep.Warnings, LintWarning{
+				Route:   key,
+				Kind:    "stale_no_schema",
+				Message: "NoSchema 宣告的路由不存在，或已經有 Schema：可以移除這個宣告",
+			})
+		}
+	}
+	sort.Slice(rep.Exempt, func(i, j int) bool { return rep.Exempt[i].Route < rep.Exempt[j].Route })
 
 	sort.Slice(rep.Warnings, func(i, j int) bool {
 		if rep.Warnings[i].Route != rep.Warnings[j].Route {
@@ -184,7 +205,7 @@ func declaresResponse(s *schema.Route) bool {
 
 // InfoKind 回報 lint 警告是否為資訊級（hyp lint 只在 --strict 時因它失敗）
 func InfoKind(kind string) bool {
-	return kind == "missing_summary" || kind == "unregistered_schema"
+	return kind == "missing_summary" || kind == "unregistered_schema" || kind == "stale_no_schema"
 }
 
 // FormatLint 將 LintReport 格式化為可讀的多行報告（供 go run . 啟動時輸出）。
@@ -215,6 +236,9 @@ func FormatLint(rep *LintReport) string {
 		}
 	}
 
+	if n := len(rep.Exempt); n > 0 {
+		b.WriteString(fmt.Sprintf("已排除 %d 條（router.NoSchema，理由見 manifest 的 lint.exempt）\n", n))
+	}
 	b.WriteString(fmt.Sprintf("Schema 覆蓋率：%s", rep.Coverage))
 	return b.String()
 }

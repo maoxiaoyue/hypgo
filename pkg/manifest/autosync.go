@@ -9,6 +9,7 @@ package manifest
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -190,10 +191,28 @@ func (a *AutoSync) Sync() error {
 // 比對時沿用現有檔案的 generated_at：除了時間戳之外都沒變就不必重寫
 // （先前每次啟動 / 跑測試都只因 generated_at 改動檔案，納入版控的 context.yaml 永遠是 modified）
 func (a *AutoSync) render(m *Manifest) (data []byte, changed bool, err error) {
+	return renderFor(a.config.Path, m, a.config.Format)
+}
+
+// SaveIfChanged 把 manifest 寫到 path；除了 generated_at 之外與現有檔案相同時不重寫，回報是否有寫入。
+// hyp context -o 使用：先前每次都重寫，納入版控的檔案每跑一次就多一筆只有時間戳的差異
+func SaveIfChanged(path string, m *Manifest, format string) (changed bool, err error) {
+	data, changed, err := renderFor(path, m, format)
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return false, fmt.Errorf("failed to create directory %s: %w", filepath.Dir(path), err)
+	}
+	return true, os.WriteFile(path, data, 0o644)
+}
+
+// renderFor 序列化 manifest 並與 path 的現有內容比對（見 AutoSync.render）
+func renderFor(path string, m *Manifest, format string) (data []byte, changed bool, err error) {
 	encode := func() ([]byte, error) {
 		var buf bytes.Buffer
 		var err error
-		if a.config.Format == "json" {
+		if format == "json" {
 			err = WriteJSON(&buf, m)
 		} else {
 			err = WriteYAML(&buf, m)
@@ -201,12 +220,12 @@ func (a *AutoSync) render(m *Manifest) (data []byte, changed bool, err error) {
 		return buf.Bytes(), err
 	}
 
-	if old, readErr := os.ReadFile(a.config.Path); readErr == nil {
+	if old, readErr := os.ReadFile(path); readErr == nil {
 		var prev struct {
 			GeneratedAt time.Time `json:"generated_at" yaml:"generated_at"`
 		}
 		var perr error
-		if a.config.Format == "json" {
+		if format == "json" {
 			perr = json.Unmarshal(old, &prev)
 		} else {
 			perr = yaml.Unmarshal(old, &prev)

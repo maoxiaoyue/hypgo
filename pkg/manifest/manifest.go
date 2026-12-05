@@ -37,12 +37,20 @@ type LintReport struct {
 	Total      int           `json:"total" yaml:"total"`       // 可檢查的 REST 路由總數
 	WithSchema int           `json:"with_schema" yaml:"with_schema"`
 	Warnings   []LintWarning `json:"warnings,omitempty" yaml:"warnings,omitempty"`
+	// Exempt 以 router.NoSchema 宣告、刻意不寫 Schema 的路由（不算進 Total）
+	Exempt []LintExempt `json:"exempt,omitempty" yaml:"exempt,omitempty"`
+}
+
+// LintExempt 一條刻意不寫 Schema 的路由與理由
+type LintExempt struct {
+	Route  string `json:"route" yaml:"route"`
+	Reason string `json:"reason" yaml:"reason"`
 }
 
 // LintWarning 單一缺漏項目
 type LintWarning struct {
 	Route   string `json:"route" yaml:"route"` // "POST /api/orders"
-	Kind    string `json:"kind" yaml:"kind"`   // no_schema | missing_input | missing_output | missing_summary | unregistered_schema | config_warning | invalid_validate_tag | missing_dive
+	Kind    string `json:"kind" yaml:"kind"`   // no_schema | missing_input | missing_output | missing_summary | unregistered_schema | config_warning | invalid_validate_tag | missing_dive | stale_no_schema
 	Message string `json:"message" yaml:"message"`
 }
 

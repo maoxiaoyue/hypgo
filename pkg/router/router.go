@@ -29,6 +29,9 @@ type Router struct {
 	// 404/405 處理器
 	notFound         hypcontext.HandlerFunc
 	methodNotAllowed hypcontext.HandlerFunc
+
+	// noSchema 刻意不寫 Schema 的路由（"METHOD path" → 理由），見 NoSchema
+	noSchema map[string]string
 }
 
 // Param 路由參數。與 hypcontext.Param 為同一型別：radix tree 直接把參數
@@ -359,6 +362,34 @@ func (r *Router) NotFound(handler hypcontext.HandlerFunc) {
 func (r *Router) MethodNotAllowed(handler hypcontext.HandlerFunc) {
 	r.methodNotAllowed = handler
 	r.handleMethodNotAllowed = true
+}
+
+// NoSchema 宣告某條路由刻意不寫 Schema，並留下理由（例如 webhook 的 body 由對方的簽名驗證處理、
+// 第三方 handler）。Schema Lint 不再對它回報 no_schema，也不算進覆蓋率；manifest 的 lint 區段
+// 會列出這條路由與理由。path 是完整路徑（含 Group 前綴），method 不分大小寫。
+// 理由不可為空：排除一條路由是要留下紀錄的決定。
+// 先前沒有任何方式排除：有一條這樣的路由，hyp lint 這個 CI gate 就永遠失敗
+func (r *Router) NoSchema(method, path, reason string) {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" || !strings.HasPrefix(path, "/") {
+		panic("router: NoSchema needs a method and a path starting with /")
+	}
+	if strings.TrimSpace(reason) == "" {
+		panic("router: NoSchema(" + method + " " + path + ") needs a reason")
+	}
+	if r.noSchema == nil {
+		r.noSchema = make(map[string]string)
+	}
+	r.noSchema[method+" "+path] = strings.TrimSpace(reason)
+}
+
+// NoSchemaRoutes 回傳以 NoSchema 宣告的路由（"METHOD path" → 理由）的副本
+func (r *Router) NoSchemaRoutes() map[string]string {
+	out := make(map[string]string, len(r.noSchema))
+	for k, v := range r.noSchema {
+		out[k] = v
+	}
+	return out
 }
 
 // RouteInfo 路由信息

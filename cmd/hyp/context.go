@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/maoxiaoyue/hypgo/pkg/manifest"
@@ -28,11 +29,14 @@ routes, configuration, and schema metadata.
 The manifest enables AI tools to understand the project structure with
 a fraction of the tokens needed to read the source files.
 
-Routes are registered by your own code, so this command runs the project
-(go run <pkg>) with HYPGO_MANIFEST_OUT set: server.Start() writes the manifest
-right after the routes are registered and returns without listening.
-Anything main() does before Start() (loading config, connecting to the
-database) still runs.
+Routes are registered by your own code, so this command builds the project and
+runs it with HYPGO_MANIFEST_OUT set: server.Start() writes the manifest right
+after the routes are registered and returns without listening. Anything main()
+does before Start() (loading config, connecting to the database) still runs.
+A program that never reaches Start() is stopped after --timeout.
+
+It runs from the project root (the nearest go.mod going up), so it works from
+any subdirectory.
 
 Output includes:
   - Server configuration (addr, protocol, TLS)
@@ -42,14 +46,19 @@ Output includes:
 
 CLI / Desktop projects do not call server.Start() (and running a desktop
 app would open its window); when ./tools/genctx exists, this command runs it
-instead and reads the .hyp/context.yaml it writes.
+instead. It does not touch .hyp/context.yaml.
+
+gRPC projects do not call server.Start() either: they write .hyp/context.yaml
+themselves when they start, so read that file instead of running this command.
 
 The manifest is also auto-generated on Server.Start() via AutoSync
 and saved to .hyp/context.yaml.
 
 Flags:
-  -o, --output   Output file path (default: stdout)
-  -f, --format   Output format: yaml or json (default: yaml)
+  -o, --output   Output file path (default: stdout); the file is left alone
+                 when nothing but generated_at would change
+  -f, --format   Output format: yaml or json (default: yaml, or json when
+                 --output ends in .json)
   -p, --pkg      Main package to run (default: .)
   --timeout      How long the project may run before it is stopped (default: 1m)
 
@@ -74,23 +83,51 @@ func runContext(cmd *cobra.Command, args []string) error {
 	format, _ := cmd.Flags().GetString("format")
 	pkg, _ := cmd.Flags().GetString("pkg")
 
+	// 沒給 -f 時依輸出檔的副檔名（先前 -o out.json 寫進去的是 YAML）；不分大小寫
+	format = strings.ToLower(strings.TrimSpace(format))
+	if !cmd.Flags().Changed("format") && strings.EqualFold(filepath.Ext(output), ".json") {
+		format = "json"
+	}
 	// 先前未知的 -f 值靜默改輸出 YAML；在執行專案前就擋下
 	if format != "yaml" && format != "json" {
 		return fmt.Errorf("unknown format %q (use yaml or json)", format)
 	}
 
+	// 以專案根目錄為準，與 hyp lint / migrate / generate 相同。
+	// 先前用工作目錄：在 app/ 下執行回 "no Go files"
+	root, err := requireModuleRoot()
+	if err != nil {
+		return err
+	}
+	if cmd.Flags().Changed("pkg") && strings.HasPrefix(pkg, ".") { // 相對路徑：改成相對於專案根目錄
+		abs, err := filepath.Abs(pkg)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			return err
+		}
+		pkg = "./" + filepath.ToSlash(rel)
+	}
+
 	// 先前以空的 router.New() 收集，輸出裡沒有任何使用者路由（hyp 與專案是不同行程）。
 	// 改為實際執行專案，由 server.Start() 在路由註冊完成後寫出 manifest
-	m, err := collectManifest(cmd, "", pkg)
+	m, err := collectManifest(cmd, root, pkg)
 	if err != nil {
 		return err
 	}
 
 	if output != "" {
-		if err := manifest.SaveToFile(output, m, format); err != nil {
+		changed, err := manifest.SaveIfChanged(output, m, format)
+		if err != nil {
 			return fmt.Errorf("failed to save manifest: %w", err)
 		}
-		fmt.Printf("Manifest saved to %s\n", output)
+		if changed {
+			fmt.Printf("Manifest saved to %s\n", output)
+		} else {
+			fmt.Printf("Manifest unchanged: %s\n", output)
+		}
 		return nil
 	}
 
@@ -133,8 +170,17 @@ func runForManifest(cmd *cobra.Command, dir, pkg, out string) error {
 	return runToCollect(cmd, dir, pkg, []string{manifest.ManifestOutEnv + "=" + out},
 		fmt.Sprintf("With %s set, server.Start() writes the manifest and returns; "+
 			"a program that never reaches it keeps running (a gRPC project, or a main() that blocks first). "+
-			"Use --no-refresh to check the existing manifest, or --timeout if the program needs longer", manifest.ManifestOutEnv),
+			"%s, or pass --timeout if the program only needs longer", manifest.ManifestOutEnv, existingManifestHint(cmd)),
 		"main() is run to collect the routes, so it has to get to server.Start() without a database or other services being reachable")
+}
+
+// existingManifestHint 說明專案到不了 server.Start() 時該怎麼辦。
+// 先前兩個命令共用一句 "Use --no-refresh"，而那是 hyp lint 的旗標，hyp context 沒有
+func existingManifestHint(cmd *cobra.Command) string {
+	if cmd.Flags().Lookup("no-refresh") != nil {
+		return "gRPC projects write .hyp/context.yaml when they start: use --no-refresh to check that file"
+	}
+	return "gRPC projects write .hyp/context.yaml when they start: read that file instead of running hyp context"
 }
 
 // runToCollect 編譯 pkg 並以 env 執行它（hyp context / lint / migrate 共用）；
@@ -148,6 +194,16 @@ func runToCollect(cmd *cobra.Command, dir, pkg string, env []string, timeoutHint
 	bin := filepath.Join(tmp, "app")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
+	}
+
+	// 非 main 套件的 go build -o 產出的不是執行檔。先前照樣去執行它，Windows 上的錯誤是
+	// "This version of %1 is not compatible with the version of Windows you're running"
+	list := exec.CommandContext(cmd.Context(), "go", "list", "-f", "{{.Name}}", pkg)
+	list.Dir = dir
+	if out, err := list.Output(); err == nil {
+		if name := strings.TrimSpace(string(out)); name != "" && name != "main" {
+			return fmt.Errorf("%s is package %s, not a main package: pass -p <main package> (the directory of main.go)", pkg, name)
+		}
 	}
 
 	var output bytes.Buffer
@@ -193,8 +249,7 @@ func collectProjectManifest(cmd *cobra.Command, dir, pkg string) (*manifest.Mani
 
 	data, err := os.ReadFile(out)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%s finished without calling server.Start(), so no routes were collected; "+
-			"gRPC projects write .hyp/context.yaml when they start (check it with --no-refresh)", pkg)
+		return nil, fmt.Errorf("%s finished without calling server.Start(), so no routes were collected. %s", pkg, existingManifestHint(cmd))
 	}
 	if err != nil {
 		return nil, err
