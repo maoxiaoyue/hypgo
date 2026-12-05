@@ -266,38 +266,11 @@ func manifestNote(dir string, m *manifest.Manifest) string {
 	if m == nil {
 		return ".hyp/context.yaml not found: the rule files have no route table. Run `hyp context -o .hyp/context.yaml`, then `hyp ai-rules` again."
 	}
-	info, err := os.Stat(path)
-	if err != nil {
+	rel := newerGoFile(dir, path)
+	if rel == "" {
 		return ""
 	}
-	newest, newestFile := info.ModTime(), ""
-	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		name := d.Name()
-		if d.IsDir() {
-			if p != dir && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "vendor" || name == "node_modules" || name == "testdata") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			return nil
-		}
-		if fi, err := d.Info(); err == nil && fi.ModTime().After(newest) {
-			newest, newestFile = fi.ModTime(), p
-		}
-		return nil
-	})
-	if newestFile == "" {
-		return ""
-	}
-	rel, err := filepath.Rel(dir, newestFile)
-	if err != nil {
-		rel = newestFile
-	}
-	return fmt.Sprintf(".hyp/context.yaml is older than %s: the route table may be out of date. Run `hyp context -o .hyp/context.yaml`, then `hyp ai-rules` again.", filepath.ToSlash(rel))
+	return fmt.Sprintf(".hyp/context.yaml is older than %s: the route table may be out of date. Run `hyp context -o .hyp/context.yaml`, then `hyp ai-rules` again.", rel)
 }
 
 // loadCommentToggles 讀取 .hyp/comment.yaml，回傳註釋開關設定。
@@ -332,4 +305,41 @@ func loadManifestIfExists(dir string) (*manifest.Manifest, error) {
 		return nil, fmt.Errorf("%s: %w (fix it, or regenerate with hyp context -o .hyp/context.yaml)", path, err)
 	}
 	return &m, nil
+}
+
+// newerGoFile 回傳 dir 底下比 path 新的 .go 檔（最新的那一個，相對於 dir、以 / 分隔）；沒有或 path 不存在時回空字串。
+// hyp ai-rules 與 hyp lint --no-refresh 用它判斷磁碟上的 manifest 是否比原始碼舊
+func newerGoFile(dir, path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	newest, newestFile := info.ModTime(), ""
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if p != dir && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "vendor" || name == "node_modules" || name == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil && fi.ModTime().After(newest) {
+			newest, newestFile = fi.ModTime(), p
+		}
+		return nil
+	})
+	if newestFile == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(dir, newestFile)
+	if err != nil {
+		rel = newestFile
+	}
+	return filepath.ToSlash(rel)
 }

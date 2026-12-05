@@ -199,3 +199,31 @@ func TestMethodOverrideDoesNotReadBody(t *testing.T) {
 		t.Errorf("routed to %q, handler read body %q; want post with the untouched body", w.Body.String(), body)
 	}
 }
+
+// TestNoSchemaDeclaration：NoSchema 記下刻意不寫 Schema 的路由與理由；理由不可為空
+func TestNoSchemaDeclaration(t *testing.T) {
+	r := New()
+	r.NoSchema(" post ", "/webhooks/stripe", "  signed by Stripe ")
+	got := r.NoSchemaRoutes()
+	if got["POST /webhooks/stripe"] != "signed by Stripe" || len(got) != 1 {
+		t.Errorf("NoSchemaRoutes = %v", got)
+	}
+	got["POST /x"] = "y" // 回傳的是副本
+	if len(r.NoSchemaRoutes()) != 1 {
+		t.Error("NoSchemaRoutes should return a copy")
+	}
+	for name, f := range map[string]func(){
+		"empty reason": func() { r.NoSchema("GET", "/a", "  ") },
+		"empty method": func() { r.NoSchema("", "/a", "why") },
+		"bad path":     func() { r.NoSchema("GET", "a", "why") },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: want a panic", name)
+				}
+			}()
+			f()
+		}()
+	}
+}
