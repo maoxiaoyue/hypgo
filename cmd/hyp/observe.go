@@ -29,21 +29,19 @@ var observeCmd = &cobra.Command{
 Reports are stored in .hyp/observe_*.html and are generated automatically when you
 run ObserveAll(t, router) or Observe(t, router, "funcName") in your test files.
 
-Usage in tests:
+Usage in tests (r is a router with your routes registered on it):
   // Observe all routes (generates HTML report)
   func TestObserveAll(t *testing.T) {
-      contract.ObserveAll(t, setupRouter())
+      r := router.New()
+      routers.Setup(r)
+      contract.ObserveAll(t, r)
   }
 
   // Observe routes matching a function name / path / tag
-  func TestObserveCreateOrder(t *testing.T) {
-      contract.Observe(t, setupRouter(), "createOrderHandler")
-  }
+  contract.Observe(t, r, "createOrderHandler")
 
   // Auto-open browser after generating report
-  func TestObserveWithBrowser(t *testing.T) {
-      contract.ObserveAll(t, setupRouter(), contract.ObserveOptions{OpenBrowser: true})
-  }
+  contract.ObserveAll(t, r, contract.ObserveOptions{OpenBrowser: true})
 
 CLI usage:
   hyp observe             # list all available reports
@@ -75,9 +73,11 @@ func runObserveCmd(cmd *cobra.Command, args []string) error {
 		fmt.Println("📋 尚無 observe 報告。")
 		fmt.Println()
 		fmt.Println("請在測試中加入：")
-		fmt.Println(`  contract.ObserveAll(t, setupRouter())`)
+		fmt.Println(`  r := router.New()`)
+		fmt.Println(`  routers.Setup(r) // 你的路由註冊函式`)
+		fmt.Println(`  contract.ObserveAll(t, r)`)
 		fmt.Println(`  // 或`)
-		fmt.Println(`  contract.Observe(t, setupRouter(), "yourFuncName")`)
+		fmt.Println(`  contract.Observe(t, r, "yourFuncName")`)
 		fmt.Println()
 		fmt.Println("然後執行：")
 		fmt.Println("  go test ./... -run TestObserve -v")
@@ -99,7 +99,7 @@ func runObserveCmd(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		filter := strings.Join(args, " ")
 		fmt.Printf("💡 提示：在測試中使用以下命令觀察 %q 相關路由：\n", filter)
-		fmt.Printf("   contract.Observe(t, setupRouter(), %q)\n\n", filter)
+		fmt.Printf("   contract.Observe(t, r, %q) // r：已註冊路由的 router\n\n", filter)
 	}
 
 	// 開啟瀏覽器

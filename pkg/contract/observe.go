@@ -93,15 +93,17 @@ type ObserveResult struct {
 // 用法：
 //
 //	func TestObserve(t *testing.T) {
-//	    contract.ObserveAll(t, setupRouter())
+//	    r := router.New()
+//	    routers.Setup(r) // 專案的路由註冊函式
+//	    contract.ObserveAll(t, r)
 //	}
 //
 //	func TestObserveWithBrowser(t *testing.T) {
-//	    contract.ObserveAll(t, setupRouter(), contract.ObserveOptions{OpenBrowser: true})
+//	    contract.ObserveAll(t, r, contract.ObserveOptions{OpenBrowser: true})
 //	}
 //
 //	func TestObserveParallel(t *testing.T) {
-//	    contract.ObserveAll(t, setupRouter(), contract.ObserveOptions{
+//	    contract.ObserveAll(t, r, contract.ObserveOptions{
 //	        Run: contract.RunConfig{Parallel: true, MaxWorkers: 4, RetryCount: 2},
 //	    })
 //	}
@@ -125,12 +127,12 @@ func ObserveAll(t *testing.T, r *hypRouter.Router, opts ...ObserveOptions) []Obs
 // 用法：
 //
 //	func TestObserveCreateOrder(t *testing.T) {
-//	    contract.Observe(t, setupRouter(), "createOrderHandler")
+//	    contract.Observe(t, r, "createOrderHandler")
 //	}
 //
 //	// 也可以用路徑片段或標籤過濾
 //	func TestObserveOrders(t *testing.T) {
-//	    contract.Observe(t, setupRouter(), "orders")
+//	    contract.Observe(t, r, "orders")
 //	}
 //
 // @ai purpose: 依過濾條件觀察特定路由，支援 HandlerNames / Path / Summary / Tags 比對

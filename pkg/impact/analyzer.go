@@ -32,7 +32,7 @@ type ImpactReport struct {
 	Target      string   `json:"target"`             // 分析目標檔案
 	Package     string   `json:"package"`            // 目標所屬套件（相對於專案根目錄）
 	IsTestFile  bool     `json:"is_test_file"`       // 目標是 *_test.go
-	Risk        string   `json:"risk"`               // LOW / MEDIUM / HIGH
+	Risk        string   `json:"risk"`               // NONE / LOW / MEDIUM / HIGH
 	RiskReasons []string `json:"risk_reasons"`       // 風險等級的依據
 	Warnings    []string `json:"warnings,omitempty"` // 分析不完整之處
 

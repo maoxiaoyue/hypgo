@@ -67,7 +67,7 @@ type Server struct {
 	// 0-RTT 支援（帶 LRU 淘汰 + TTL）
 	sessionCache *SessionCache
 
-	// altSvc 目前廣告的 Alt-Svc 值（nil = 不廣告）：auto 模式下 HTTP/3 的 UDP socket 綁定成功後才設定
+	// altSvc 目前廣告的 Alt-Svc 值（nil = 不廣告）：auto / http3 模式下 HTTP/3 的 UDP socket 綁定成功後才設定
 	altSvc atomic.Pointer[string]
 
 	// handlerSem 限制同時執行的 handler 數（config.Server.MaxHandlers；nil = 不限）
