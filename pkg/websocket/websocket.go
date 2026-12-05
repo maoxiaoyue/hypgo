@@ -59,7 +59,7 @@ type TLSConfig struct {
 
 // CompressionConfig permessage-deflate 壓縮配置
 type CompressionConfig struct {
-	Enabled bool // 是否啟用壓縮（預設 true）
+	Enabled bool // 是否啟用壓縮。要明確設定：零值是 false（給了 Compression 而沒設 Enabled 等於關閉）；Compression 為 nil 時依 EnableCompression，DefaultConfig 為 true
 	Level   int  // flate 壓縮等級 1-9，0 表示使用預設值
 }
 

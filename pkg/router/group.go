@@ -185,7 +185,7 @@ func (g *Group) Any(relativePath string, handlers ...hypcontext.HandlerFunc) IRo
 	return g.returnObj()
 }
 
-// Match 註冊指定多個 HTTP 方法的路由（方法名稱同 Handle 驗證，"get" 等無效名稱會 panic）
+// Match 註冊指定多個 HTTP 方法的路由（方法名稱同 Handle：先轉成大寫，空字串或含非法字元時 panic）
 func (g *Group) Match(methods []string, relativePath string, handlers ...hypcontext.HandlerFunc) IRoutes {
 	for _, method := range methods {
 		g.Handle(method, relativePath, handlers...)

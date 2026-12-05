@@ -230,3 +230,20 @@ func TestEvalReportSeparatesCasesAndCanFail(t *testing.T) {
 		t.Errorf("--fail-on-regression without a regression: %v", err)
 	}
 }
+
+// TestObserveHelpUsesRealAPI：hyp observe 的說明與提示不引用不存在的函式。
+// 先前範例寫 contract.ObserveAll(t, setupRouter())，生成的專案沒有 setupRouter，照貼會編不過
+func TestObserveHelpUsesRealAPI(t *testing.T) {
+	src, err := os.ReadFile("observe.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), "setupRouter") {
+		t.Error("observe.go still mentions setupRouter()")
+	}
+	for _, want := range []string{"router.New()", "routers.Setup(r)"} {
+		if !strings.Contains(observeCmd.Long, want) {
+			t.Errorf("hyp observe --help lacks %q", want)
+		}
+	}
+}

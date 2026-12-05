@@ -59,7 +59,7 @@ type EvalRecord struct {
 	// GraderMs 為 Graders 的執行時間（多半是 LLM 往返），單位毫秒
 	GraderMs int64 `json:"grader_ms,omitempty"`
 
-	// InputHash 為請求 body 的 sha256 前綴（格式 "sha256:abcdef01"）
+	// InputHash 為請求 body 的 sha256 前綴（格式 "sha256:" + 16 個 hex 字元）
 	// 只存 hash，不存實際輸入，避免敏感資料洩漏
 	InputHash string `json:"input_hash,omitempty"`
 
