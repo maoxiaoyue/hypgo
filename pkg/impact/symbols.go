@@ -149,13 +149,15 @@ type usageIndex struct {
 	counts   map[string]int             // 符號 → 引用次數
 	packages map[string]map[string]bool // 符號 → 引用它的套件
 	byPkg    map[string]map[string]bool // 套件 → 它用到的符號
+	byFile   map[string]map[string]bool // 檔案（絕對路徑）→ 它用到的符號
 }
 
 // scanUsage 掃描 import 目標套件的所有檔案，統計 pkg.Symbol 的引用。
 // 這只追蹤「套件層級的符號」：方法呼叫（x.With()）需要型別資訊才能判斷，hyp lint --deep 那種
 // 載入完整型別的做法會讓分析變慢，也要求專案能編譯，所以這裡刻意不做並在報告中標明
 func (p *project) scanUsage(target string, decls *fileDecls, report *ImpactReport) *usageIndex {
-	u := &usageIndex{counts: map[string]int{}, packages: map[string]map[string]bool{}, byPkg: map[string]map[string]bool{}}
+	u := &usageIndex{counts: map[string]int{}, packages: map[string]map[string]bool{}, byPkg: map[string]map[string]bool{},
+		byFile: map[string]map[string]bool{}}
 	if decls == nil || p.packages[target] == nil {
 		return u
 	}
@@ -205,6 +207,10 @@ func (u *usageIndex) scanFile(file, pkg, target string, decls *fileDecls, report
 		}
 		if _, exported := decls.symbols[sel.Sel.Name]; exported {
 			u.record(sel.Sel.Name, pkg)
+			if u.byFile[file] == nil {
+				u.byFile[file] = map[string]bool{}
+			}
+			u.byFile[file][sel.Sel.Name] = true
 		}
 		return true
 	})

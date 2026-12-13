@@ -84,7 +84,8 @@ func scanProject(root string) (*project, error) {
 			return nil
 		}
 		key := filepath.ToSlash(rel)
-		if fi, err := d.Info(); err == nil && fi.ModTime().After(p.newest) {
+		// 測試檔不算：只改測試不會讓 manifest 的路由過期（與 hyp lint / hyp ai-rules 的判斷一致）
+		if fi, err := d.Info(); err == nil && !strings.HasSuffix(name, "_test.go") && fi.ModTime().After(p.newest) {
 			p.newest, p.newestFile = fi.ModTime(), path.Join(key, name)
 		}
 		info := p.packages[key]

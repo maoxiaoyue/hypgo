@@ -119,7 +119,8 @@ func Analyze(targetFile string, projectRoot string) (*ImpactReport, error) {
 	}
 
 	report := &ImpactReport{
-		Target:     filepath.ToSlash(targetFile),
+		// 一律顯示相對於專案根目錄的路徑。先前照輸入原樣：在子目錄執行是 catalog.go，給絕對路徑就是一長串
+		Target:     filepath.ToSlash(relTarget),
 		IsTestFile: strings.HasSuffix(absTarget, "_test.go"),
 	}
 	switch {
@@ -153,6 +154,16 @@ func Analyze(targetFile string, projectRoot string) (*ImpactReport, error) {
 	usage := proj.scanUsage(targetPkg, decls, report)
 	if decls != nil {
 		report.SamePackage = proj.samePackageUses(targetPkg, absTarget, decls)
+		// 同套件內用到目標檔案的檔案也記進 byFile：判斷路由是否真的與這個檔案有關時要用
+		for _, fu := range report.SamePackage {
+			file := filepath.Join(filepath.Dir(absTarget), fu.File)
+			if usage.byFile[file] == nil {
+				usage.byFile[file] = map[string]bool{}
+			}
+			for _, name := range fu.Uses {
+				usage.byFile[file][name] = true
+			}
+		}
 	}
 
 	if !report.IsTestFile {
@@ -169,7 +180,7 @@ func Analyze(targetFile string, projectRoot string) (*ImpactReport, error) {
 			})
 		}
 		report.API = usage.symbols(decls)
-		report.applyRoutes(proj, decls, reach)
+		report.applyRoutes(proj, decls, reach, usage)
 	}
 	report.applyTests(proj, reach)
 	report.Risk, report.RiskReasons = assessRisk(report)
