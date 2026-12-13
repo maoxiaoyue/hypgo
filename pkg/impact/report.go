@@ -158,18 +158,28 @@ func writeRoutes(sb *strings.Builder, report *ImpactReport) {
 		sb.WriteString("Routes: none affected\n\n")
 		return
 	}
-	direct := report.directRouteCount()
-	fmt.Fprintf(sb, "Routes (%d direct, %d through affected packages):\n", direct, len(report.Routes)-direct)
-	for i, route := range report.Routes {
-		if i == reportListLimit {
-			fmt.Fprintf(sb, "  ... and %d more\n", len(report.Routes)-i)
+	// 只列與這個檔案有關的路由（宣告在這裡、或 handler / 註冊位置所在的檔案用到這裡的符號）。
+	// 其餘只是落在受影響的套件裡：先前逐條列出，等於每次都列出整份路由表
+	count := map[string]int{}
+	for _, route := range report.Routes {
+		count[route.Via]++
+	}
+	fmt.Fprintf(sb, "Routes (%d direct, %d through files that use this one):\n", count[ViaDirect], count[ViaUses])
+	shown := 0
+	for _, route := range report.Routes {
+		if route.Via == ViaPackage {
+			continue
+		}
+		if shown == reportListLimit {
+			fmt.Fprintf(sb, "  ... and %d more\n", len(report.Routes)-count[ViaPackage]-shown)
 			break
 		}
-		if route.Direct || strings.HasPrefix(route.Reason, "possibly") {
-			fmt.Fprintf(sb, "  → %s  (%s)\n", route.Route, route.Reason)
-		} else {
-			fmt.Fprintf(sb, "  → %s\n", route.Route)
-		}
+		fmt.Fprintf(sb, "  → %s  (%s)\n", route.Route, route.Reason)
+		shown++
+	}
+	if n := count[ViaPackage]; n > 0 {
+		fmt.Fprintf(sb, "  %d more route(s) have their handler or registration in an affected package but in a file that does not refer to this one\n"+
+			"  (method calls are not tracked, so some may still depend on it; -f json lists them with via: \"package\")\n", n)
 	}
 	sb.WriteString("\n")
 }

@@ -2,25 +2,35 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/maoxiaoyue/hypgo/pkg/impact"
 	"github.com/spf13/cobra"
 )
 
 var impactCmd = &cobra.Command{
-	Use:   "impact [file.go]",
-	Short: "Analyze change impact of a Go source file",
-	Long: `Analyze what would be affected by modifying a Go source file. Run this BEFORE
+	Use:   "impact <file.go> [file.go...]",
+	Short: "Analyze change impact of Go source files",
+	Long: `Analyze what would be affected by modifying Go source files. Run this BEFORE
 changing shared packages to understand the blast radius.
+
+With several files each gets its own report, followed by a combined summary:
+the highest risk, the routes related to any of them, the affected tests and one
+go test command. For the files of a branch:
+  hyp impact $(git diff --name-only main -- '*.go')
 
 The report includes:
   - Risk level, with the reasons behind it
   - Exported API in the file, and which packages reference each symbol
   - Direct and transitive dependents (tests-only importers are marked)
-  - Affected routes, from .hyp/context.yaml (run hyp context to refresh it)
+  - Affected routes, from .hyp/context.yaml (run hyp context to refresh it):
+    those declared against the file, and those whose handler or registration is
+    in a file that refers to this one. Routes that merely sit in an affected
+    package are counted, not listed (-f json has them, with via: "package")
   - Affected tests, packages without tests, and the go test command to run
 
 Risk levels ("depend" counts production code only):
@@ -39,39 +49,111 @@ Limits:
   - Method calls are not tracked (x.With() needs type information), so a package
     that imports this one may use the file even when no symbol is listed for it
   - Routes come from .hyp/context.yaml: a warning is printed when a source file
-    is newer than it. Handlers are matched by package name and function
+    (tests excluded) is newer than it. Handlers are matched by package name and
+    function
   - Only //go:build ignore is honoured; files behind other build tags all count
+
+Flags:
+  -f, --format    text or json (case-insensitive). With one file the JSON is the
+                  report; with several it is {"reports": [...], "summary": {...}}
+      --fail-on   low, medium or high: exit non-zero when the (highest) risk
+                  reaches that level. The levels are heuristics (see above), so
+                  this suits a warning step better than a hard merge gate
 
 Examples:
   hyp impact pkg/errors/catalog.go
-  hyp impact -f json app/controllers/user.go`,
-	Args:         cobra.ExactArgs(1),
+  hyp impact -f json app/controllers/user.go
+  hyp impact app/models/user.go app/services/user_service.go
+  hyp impact --fail-on high pkg/router/router.go`,
+	// 先前少給參數只回 "accepts 1 arg(s), received 0"
+	Args: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return fmt.Errorf("usage: hyp impact <file.go> [file.go...] (the Go source files you are about to change)")
+		}
+		return nil
+	},
 	SilenceUsage: true,
 	RunE:         runImpact,
 }
 
 func init() {
 	impactCmd.Flags().StringP("format", "f", "text", "Output format: text or json")
+	impactCmd.Flags().String("fail-on", "", "Exit non-zero when the risk reaches this level: low, medium or high")
 }
 
 func runImpact(cmd *cobra.Command, args []string) error {
 	format, _ := cmd.Flags().GetString("format")
+	format = strings.ToLower(strings.TrimSpace(format))
 	if format != "text" && format != "json" {
 		return fmt.Errorf("unknown format %q (use text or json)", format)
 	}
-
-	report, err := impact.Analyze(args[0], moduleRoot(args[0]))
-	if err != nil {
-		return fmt.Errorf("analysis failed: %w", err)
+	failOn, _ := cmd.Flags().GetString("fail-on")
+	failOn = strings.ToUpper(strings.TrimSpace(failOn))
+	if failOn != "" && failOn != "LOW" && failOn != "MEDIUM" && failOn != "HIGH" {
+		return fmt.Errorf("unknown --fail-on level %q (use low, medium or high)", failOn)
 	}
 
-	output := impact.FormatReport(report)
-	if format == "json" {
-		if output, err = impact.FormatJSON(report); err != nil {
+	// 同一個檔案給了兩次只分析一次
+	var reports []*impact.ImpactReport
+	seen := map[string]bool{}
+	for _, file := range args {
+		abs, err := filepath.Abs(file)
+		if err != nil {
 			return err
 		}
+		if key := strings.ToLower(filepath.Clean(abs)); seen[key] {
+			continue
+		} else {
+			seen[key] = true
+		}
+		report, err := impact.Analyze(file, moduleRoot(file))
+		if err != nil {
+			return fmt.Errorf("analysis failed: %w", err)
+		}
+		reports = append(reports, report)
 	}
-	fmt.Fprint(cmd.OutOrStdout(), output)
+
+	out := cmd.OutOrStdout()
+	highest := reports[0].Risk
+	if len(reports) == 1 {
+		output := impact.FormatReport(reports[0])
+		if format == "json" {
+			var err error
+			if output, err = impact.FormatJSON(reports[0]); err != nil {
+				return err
+			}
+		}
+		fmt.Fprint(out, output)
+	} else {
+		summary := impact.Summarize(reports)
+		highest = summary.Risk
+		if format == "json" {
+			data, err := json.MarshalIndent(struct {
+				Reports []*impact.ImpactReport `json:"reports"`
+				Summary *impact.Summary        `json:"summary"`
+			}{reports, summary}, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(out, string(data))
+		} else {
+			for _, report := range reports {
+				fmt.Fprint(out, impact.FormatReport(report))
+				fmt.Fprintln(out, "\n────────────────────────────────────────")
+			}
+			fmt.Fprint(out, impact.FormatSummary(summary))
+		}
+	}
+
+	if failOn != "" && impact.RiskAtLeast(highest, failOn) {
+		var at []string
+		for _, report := range reports {
+			if impact.RiskAtLeast(report.Risk, failOn) {
+				at = append(at, fmt.Sprintf("%s (%s)", report.Target, report.Risk))
+			}
+		}
+		return fmt.Errorf("risk reaches --fail-on %s: %s", strings.ToLower(failOn), strings.Join(at, ", "))
+	}
 	return nil
 }
 

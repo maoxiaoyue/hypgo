@@ -19,8 +19,23 @@ import (
 type RouteImpact struct {
 	Route  string `json:"route"`  // "POST /api/users" 或 "grpc UserService/Create"
 	Direct bool   `json:"direct"` // true：handler、註冊位置或宣告的型別就在這個檔案
-	Reason string `json:"reason"`
+	// Via 說明這條路由與目標檔案的關係有多近：
+	//   direct   宣告在這個檔案（Direct 為 true）
+	//   uses     handler 或註冊位置所在的檔案引用了這個檔案的符號
+	//   package  只是 handler 或註冊位置在受影響的套件裡，沒有引用這個檔案（方法呼叫不追蹤）
+	//   possible 只有路徑結尾相同，可能在這個檔案註冊
+	Via    string   `json:"via"`
+	Uses   []string `json:"uses,omitempty"` // Via 為 uses 時，那個檔案用到的符號
+	Reason string   `json:"reason"`
 }
+
+// 路由與目標檔案的關係（RouteImpact.Via）
+const (
+	ViaDirect   = "direct"
+	ViaUses     = "uses"
+	ViaPackage  = "package"
+	ViaPossible = "possible"
+)
 
 // manifestRoutes 只讀 .hyp/context.yaml 需要的欄位：不 import pkg/manifest，impact 維持輕量
 type manifestRoutes struct {
@@ -37,7 +52,7 @@ type manifestRoutes struct {
 }
 
 // applyRoutes 比對 manifest 找出受影響的路由。先前 help 宣稱會分析路由，實際上完全沒有
-func (r *ImpactReport) applyRoutes(p *project, decls *fileDecls, reach reachability) {
+func (r *ImpactReport) applyRoutes(p *project, decls *fileDecls, reach reachability, usage *usageIndex) {
 	manifest := filepath.Join(p.root, ".hyp", "context.yaml")
 	data, err := os.ReadFile(manifest)
 	if err != nil {
@@ -56,24 +71,49 @@ func (r *ImpactReport) applyRoutes(p *project, decls *fileDecls, reach reachabil
 
 	// 受影響的套件：handler 以 package 名稱比對（handler_names 只有最後一段路徑），
 	// 並且要真的宣告在其中；註冊位置以套件路徑記錄
+	//
+	// 另外記下「引用了目標檔案符號的檔案」裡的函式與註冊（using*）。先前只到套件層級：目標自己的套件也算
+	// 受影響，routers 又 import 了 models，於是改任何一個 model / controller / router 檔案，
+	// 報告都列出專案的每一條路由（改健康檢查的 handler：1 direct, 16 through affected packages）
 	affected := map[string]map[string]bool{} // package 名稱 → 宣告的函式（runtime 名稱）
-	var registered []packageRoutes
+	usingFuncs := map[string]map[string]fileUse{}
+	var registered, usingRegistered []packageRoutes
 	for _, pkg := range append(append([]string{r.Package}, reach.direct...), reach.transitive...) {
 		info := p.packages[pkg]
 		if info == nil {
 			continue
 		}
-		refs, funcs := scanPackage(info.files)
-		if info.name != "" {
-			if affected[info.name] == nil {
-				affected[info.name] = map[string]bool{}
+		var all []routeRef
+		for _, file := range info.files {
+			refs, funcs := scanPackage([]string{file})
+			all = append(all, refs...)
+			var uses []string
+			if usage != nil && len(usage.byFile[file]) > 0 {
+				uses = sortedKeys(usage.byFile[file])
 			}
-			for _, fn := range funcs {
-				affected[info.name][fn] = true
+			rel, err := filepath.Rel(p.root, file)
+			if err != nil {
+				rel = file
+			}
+			fu := fileUse{file: filepath.ToSlash(rel), uses: uses}
+			if info.name != "" {
+				if affected[info.name] == nil {
+					affected[info.name] = map[string]bool{}
+					usingFuncs[info.name] = map[string]fileUse{}
+				}
+				for _, fn := range funcs {
+					affected[info.name][fn] = true
+					if uses != nil {
+						usingFuncs[info.name][fn] = fu
+					}
+				}
+			}
+			if uses != nil && len(refs) > 0 {
+				usingRegistered = append(usingRegistered, packageRoutes{pkg: pkg, refs: refs, in: fu})
 			}
 		}
-		if len(refs) > 0 {
-			registered = append(registered, packageRoutes{pkg: pkg, refs: refs})
+		if len(all) > 0 {
+			registered = append(registered, packageRoutes{pkg: pkg, refs: all})
 		}
 	}
 
@@ -87,22 +127,51 @@ func (r *ImpactReport) applyRoutes(p *project, decls *fileDecls, reach reachabil
 			here = matchRefs(decls.routes, route.Method, route.Path, route.Command, route.HandlerNames)
 		}
 		if here == matchSure {
-			r.Routes = append(r.Routes, RouteImpact{Route: label, Direct: true, Reason: "registered in this file"})
+			r.Routes = append(r.Routes, RouteImpact{Route: label, Direct: true, Via: ViaDirect, Reason: "registered in this file"})
 			continue
 		}
 		if reason := directRouteReason(decls, route.HandlerNames, route.InputType, route.OutputType, route.ResponseTypes); reason != "" {
-			r.Routes = append(r.Routes, RouteImpact{Route: label, Direct: true, Reason: reason})
+			r.Routes = append(r.Routes, RouteImpact{Route: label, Direct: true, Via: ViaDirect, Reason: reason})
 			continue
 		}
 		if here == matchMaybe {
-			r.Routes = append(r.Routes, RouteImpact{Route: label, Reason: "possibly registered in this file (only the end of the path matches)"})
+			r.Routes = append(r.Routes, RouteImpact{Route: label, Via: ViaPossible, Reason: "possibly registered in this file (only the end of the path matches)"})
+			continue
+		}
+		if reason, uses := usingRouteReason(usingFuncs, usingRegistered, route.HandlerNames, route.Method, route.Path, route.Command); reason != "" {
+			r.Routes = append(r.Routes, RouteImpact{Route: label, Via: ViaUses, Uses: uses, Reason: reason})
 			continue
 		}
 		if reason := indirectRouteReason(affected, registered, route.HandlerNames, route.Method, route.Path, route.Command); reason != "" {
-			r.Routes = append(r.Routes, RouteImpact{Route: label, Reason: reason})
+			r.Routes = append(r.Routes, RouteImpact{Route: label, Via: ViaPackage, Reason: reason})
 		}
 	}
-	sort.SliceStable(r.Routes, func(i, j int) bool { return r.Routes[i].Direct && !r.Routes[j].Direct })
+	// 關係近的在前：direct → possible → uses → package
+	rank := map[string]int{ViaDirect: 0, ViaPossible: 1, ViaUses: 2, ViaPackage: 3}
+	sort.SliceStable(r.Routes, func(i, j int) bool { return rank[r.Routes[i].Via] < rank[r.Routes[j].Via] })
+}
+
+// fileUse 一個引用了目標檔案符號的檔案
+type fileUse struct {
+	file string   // 相對於專案根目錄
+	uses []string // 用到的符號
+}
+
+// usingRouteReason 判斷路由的 handler 或註冊位置是否在「引用了目標檔案符號」的檔案裡
+func usingRouteReason(usingFuncs map[string]map[string]fileUse, usingRegistered []packageRoutes, handlers []string, method, routePath, command string) (string, []string) {
+	for _, h := range handlers {
+		if pkg, _, ok := strings.Cut(h, "."); ok {
+			if fu, found := usingFuncs[pkg][handlerFunc(h)]; found {
+				return fmt.Sprintf("handler %s is in %s, which uses %s", h, fu.file, limitList(fu.uses, 4)), fu.uses
+			}
+		}
+	}
+	for _, pr := range usingRegistered {
+		if matchRefs(pr.refs, method, routePath, command, handlers) != matchNone {
+			return fmt.Sprintf("registered in %s, which uses %s", pr.in.file, limitList(pr.in.uses, 4)), pr.in.uses
+		}
+	}
+	return "", nil
 }
 
 // closureSuffix 比對 runtime 名稱裡閉包與泛型實例的尾巴：routers.Setup.func1.2、pkg.F[...]
@@ -144,6 +213,7 @@ type routeRef struct {
 type packageRoutes struct {
 	pkg  string
 	refs []routeRef
+	in   fileUse // 只在 usingRegistered：這些註冊所在的檔案
 }
 
 var httpVerbs = map[string]bool{
