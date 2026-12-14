@@ -204,7 +204,8 @@ import (
 // @ai:output none
 // @ai:sideeffect 向 r 與全域 Schema Registry 註冊 5 條路由
 func Register{{.Name}}Routes(r *router.Router) {
-	// 注入 service 後端點才有實作（未注入時一律回 501）。db 與 log 要從 main.go 一路傳進來，共三處：
+	// 注入 service 後端點才有實作（未注入時一律回 501）。db 與 log 要從 main.go 一路傳進來，共三處
+	// （有測試呼叫 Setup(r) 時那裡也要跟著改）：
 	//   1. main.go：routers.Setup(app.Server().Router(), db, log)
 	//   2. routers/router.go：Setup 的簽名加上 db *hidb.Database、log *logger.Logger，
 	//      並改成 Register{{.Name}}Routes(r, db, log)

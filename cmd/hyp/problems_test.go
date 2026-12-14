@@ -71,11 +71,14 @@ import (
 	"fmt"
 
 	"github.com/maoxiaoyue/hypgo"
+	hypcontext "github.com/maoxiaoyue/hypgo/pkg/context"
 )
 
 func main() {
 	fmt.Println("starting on :8080 (logs: logs/app.log)")
-	hypgo.New().Run()
+	app := hypgo.New()
+	app.GET("/health", func(*hypcontext.Context) {})
+	app.Run()
 }
 `), 0o644)
 	stderr := captureStderr(t, func() {

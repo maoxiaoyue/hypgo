@@ -154,15 +154,17 @@ func (g generator) controller() error {
 	}
 
 	// 沿用既有的 model / service 之前，確認它有 controller 要用的名稱。
-	// 先前手寫的 app/models/user.go 只有 User 時照樣生成，service 與 controller 引用不存在的 models.UserResp
+	// 先前手寫的 app/models/user.go 只有 User 時照樣生成，service 與 controller 引用不存在的 models.UserResp。
+	// 只列生成的 controller / router / service 的程式碼真的引用的名稱。先前還要求 model 本體型別、
+	// New<Name>Service 與 Err<Name>NotFound：沒有任何生成的程式碼用到，卻擋下名稱不同但能編譯的手寫檔案
 	c := g.camel()
 	for _, need := range []struct {
 		file, hint string
 		names      []string
 	}{
-		{filepath.Join("app", "models", g.lower()+".go"), "model", []string{c, "Create" + c + "Req", "Update" + c + "Req", c + "Resp", c + "ListResp"}},
-		{filepath.Join("app", "services", g.lower()+"_service.go"), "service", []string{c + "Service", "New" + c + "Service",
-			"Err" + c + "NotFound", "Err" + c + "Invalid", "Err" + c + "NotImplemented", "Err" + c + "Internal"}},
+		{filepath.Join("app", "models", g.lower()+".go"), "model", []string{"Create" + c + "Req", "Update" + c + "Req", c + "Resp", c + "ListResp"}},
+		{filepath.Join("app", "services", g.lower()+"_service.go"), "service", []string{c + "Service",
+			"Err" + c + "Invalid", "Err" + c + "NotImplemented", "Err" + c + "Internal"}},
 	} {
 		if !fileExists(g.dir(need.file)) {
 			continue
@@ -218,10 +220,21 @@ func (g generator) controller() error {
 	fmt.Printf("   Next steps:\n")
 	fmt.Printf("   1. Edit routers/router.go → add to Setup: Register%sRoutes(r)\n", g.camel())
 	fmt.Printf("   2. Implement app/services/%s_service.go (endpoints answer 501 until then)\n", g.lower())
-	fmt.Printf("   3. Inject the service; db and log have to be passed down from main.go, three places to edit:\n")
+	// 已有測試呼叫 Setup(r) 時那裡也要跟著改（hyp api 內附 routers/router_contract_test.go）。
+	// 先前只列三處，照做之後測試編不過
+	contractTest := ""
+	if data, err := os.ReadFile(g.dir("routers", "router_contract_test.go")); err == nil && strings.Contains(string(data), "Setup(") {
+		contractTest = "        routers/router_contract_test.go    its Setup(r) call takes the same arguments (nil, nil is enough there)\n"
+	}
+	places := "three"
+	if contractTest != "" {
+		places = "four"
+	}
+	fmt.Printf("   3. Inject the service; db and log have to be passed down from main.go, %s places to edit:\n", places)
 	fmt.Printf("        main.go              routers.Setup(app.Server().Router(), db, log)\n")
 	fmt.Printf("        routers/router.go    Setup(r, db, log) → Register%sRoutes(r, db, log)\n", g.camel())
 	fmt.Printf("        routers/%s.go    take db and log, build the controller with services.New%sService(db, log)\n", g.lower(), g.camel())
+	fmt.Print(contractTest)
 	if setupCreated {
 		fmt.Printf("   4. In main.go → call: routers.Setup(app.Server().Router())\n")
 	}
@@ -318,7 +331,8 @@ func (g generator) requireModule(path, genType, project string) error {
 		return err
 	}
 	for _, r := range f.Require {
-		if r.Mod.Path == path {
+		// 間接依賴不算：先前 go.mod 裡有 "google.golang.org/grpc // indirect" 的 API 專案被當成 gRPC 專案
+		if r.Mod.Path == path && !r.Indirect {
 			return nil
 		}
 	}

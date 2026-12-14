@@ -60,6 +60,9 @@ type Report struct {
 	Info       []Finding // 資訊級（KindInputUnbound）：只有 --strict 才算失敗
 	Skipped    []Skipped // 無法靜態解析者
 	LoadErrors []string  // 套件載入/編譯錯誤（有錯時結果不完整，CLI 視為失敗）
+	// Unverified 讀取類路由（GET / DELETE…）的 handler 把 c 傳給追不到的函式：無法判定而且不算錯，
+	// 只計數。先前完全不出現在報告裡，全部都是這種情況時報告說「未找到宣告 Input 的 Schema 路由」
+	Unverified int
 
 	base string // 位置以它為基準顯示成相對路徑
 }
@@ -82,6 +85,12 @@ type funcDef struct {
 // @ai:output *Report（findings / skipped / load errors）；套件載入失敗時回傳 error
 // @ai:sideeffect 讀取檔案系統並驅動 go list（packages.Load 內部），無任何寫入
 func Analyze(dir string, patterns ...string) (*Report, error) {
+	return AnalyzeFrom(dir, dir, patterns...)
+}
+
+// AnalyzeFrom 與 Analyze 相同，但報告裡的位置相對於 base（module 根目錄）而不是載入目錄 dir。
+// 先前帶套件參數時 CLI 以目前目錄載入：在 routers/ 下印 extra.go:51，在根目錄印 routers/extra.go:51
+func AnalyzeFrom(base, dir string, patterns ...string) (*Report, error) {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
@@ -104,7 +113,7 @@ func Analyze(dir string, patterns ...string) (*Report, error) {
 	rep := &Report{}
 	// 位置顯示成相對於載入目錄（CLI 傳入 module 根目錄）的路徑。先前一律是絕對路徑，
 	// CI 日誌裡每一行都帶著整段磁碟路徑，也對不到 repo 裡的檔案
-	if abs, err := filepath.Abs(dir); err == nil {
+	if abs, err := filepath.Abs(base); err == nil {
 		rep.base = abs
 	}
 	packages.Visit(pkgs, nil, func(p *packages.Package) {
@@ -324,7 +333,10 @@ func (a *fileAnalyzer) inspectRoute(routeExpr ast.Expr, prefix string, handlers 
 	}
 	// 終端 handler 必須找得到本體；它前面的 handler（Handle(bind, create) 的 bind）找得到的也一起掃：
 	// 綁定可以寫在前面那一個。先前只看最後一個，這種寫法被報成 no_bindinput。
-	// 前面那些找不到本體的（middleware.JWT(cfg) 這類工廠的回傳值）當成不綁定
+	// 前面那些找不到本體的（middleware.JWT(cfg) 這類別的 module 的工廠）當成不綁定。
+	// 前面的 handler 只提供「有綁定」的證據：它們把 c 傳給追不到的函式不影響判定。先前算：
+	// Handle(authMW, create) 的 authMW 經介面呼叫 auther.Check(c)，沒綁定的 create 就從
+	// no_bindinput 變成略過，不加 --strict 即通過
 	scan := &bindScan{idx: a.idx, visited: map[*ast.BlockStmt]bool{}}
 	for i, h := range handlers {
 		body, hpkg, ok := resolveHandlerBody(h, a.p, a.idx)
@@ -336,6 +348,9 @@ func (a *fileAnalyzer) inspectRoute(routeExpr ast.Expr, prefix string, handlers 
 			continue
 		}
 		scan.walk(body, hpkg, 0)
+		if i < len(handlers)-1 {
+			scan.unknownCall = false
+		}
 	}
 
 	for _, bt := range scan.bound {
@@ -351,6 +366,8 @@ func (a *fileAnalyzer) inspectRoute(routeExpr ast.Expr, prefix string, handlers 
 			// 不可寫的方法沒有綁定本來就不算錯：不列為略過（--strict 不因此失敗），也不算進已驗證的數量
 			if isWritable(method) || scan.unknownBind {
 				a.skip(route, "handler 把 c 傳給無法靜態追蹤的函式，或綁定型別不確定（泛型），無法判定", lit)
+			} else {
+				a.rep.Unverified++
 			}
 			return
 		}
@@ -488,6 +505,19 @@ func resolveHandlerBody(expr ast.Expr, p *packages.Package, idx map[types.Object
 	switch h := ast.Unparen(expr).(type) {
 	case *ast.FuncLit:
 		return h.Body, p, true
+	case *ast.CallExpr:
+		// 工廠函式：本體最後直接 return func(c) {...} 的，掃那個閉包。
+		// 先前 Handle(bindAs(), create) 的綁定看不到，被報成 no_bindinput
+		body, fpkg, ok := resolveHandlerBody(h.Fun, p, idx)
+		if !ok || len(body.List) == 0 {
+			return nil, nil, false
+		}
+		if ret, ok := body.List[len(body.List)-1].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+			if lit, ok := ast.Unparen(ret.Results[0]).(*ast.FuncLit); ok {
+				return lit.Body, fpkg, true
+			}
+		}
+		return nil, nil, false
 	case *ast.IndexExpr:
 		return resolveHandlerBody(h.X, p, idx)
 	case *ast.IndexListExpr:
@@ -761,9 +791,12 @@ func Format(rep *Report) string {
 		switch {
 		case rep.Analyzed > 0:
 			b.WriteString(fmt.Sprintf("✓ 已分析 %d 條 Schema 路由，handler 綁定皆對齊宣告\n", rep.Analyzed))
-		case len(rep.Skipped) == 0 && len(rep.Info) == 0:
+		case len(rep.Skipped) == 0 && len(rep.Info) == 0 && rep.Unverified == 0:
 			b.WriteString("沒有可檢查的路由（未找到宣告 Input 的 Schema 路由）\n")
 		}
+	}
+	if rep.Unverified > 0 {
+		b.WriteString(fmt.Sprintf("○ %d 條讀取類路由（GET / DELETE…）的 handler 把 c 傳給無法追蹤的函式：無法判定是否綁定，不計入通過也不算失敗\n", rep.Unverified))
 	}
 
 	if len(rep.Skipped) > 0 {

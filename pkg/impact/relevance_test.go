@@ -214,3 +214,46 @@ func TestSummarizeRiskAndOrder(t *testing.T) {
 		t.Errorf("files = %s", got)
 	}
 }
+
+// TestRoutesThroughSamePackageFile：目標只被同套件的另一個檔案使用時，引用那個檔案的 handler 也算與目標有關。
+// 先前只看直接引用目標的檔案：services/hash.go 只被 services/user.go 呼叫，users 的路由全部
+// 降成 package，文字報告只給數字
+func TestRoutesThroughSamePackageFile(t *testing.T) {
+	root := shopProject(t)
+	writeFile(t, root, "app/services/hash.go", "package services\n\nfunc HashID(id int) int { return id }\n")
+	writeFile(t, root, "app/services/user.go", "package services\n\nimport \"example.com/project/app/models\"\n\nfunc FindUser(id int) *models.User { return &models.User{ID: HashID(id)} }\n\nfunc Unrelated() {}\n\ntype Repo struct{}\n\nfunc (r *Repo) Find(id int) int { return HashID(id) }\n")
+	// removed.go 只用到 Repo 型別：用到 hash.go 的是它的方法，算在 receiver 的型別上
+	writeFile(t, root, "app/controllers/removed.go", "package controllers\n\nimport \"example.com/project/app/services\"\n\nfunc Removed(ctx any) { _ = services.Repo{} }\n")
+	// order.go 直接用到 hash.go，也用到 services/user.go
+	writeFile(t, root, "app/controllers/order.go", "package controllers\n\nimport \"example.com/project/app/services\"\n\ntype OrderController struct{}\n\nfunc (c *OrderController) Get(ctx any) { _ = services.FindUser(services.HashID(1)) }\n")
+	// stats.go 只用到 services/user.go 裡與 hash.go 無關的宣告
+	writeFile(t, root, "app/controllers/stats.go", "package controllers\n\nimport \"example.com/project/app/services\"\n\nfunc Stats(ctx any) { services.Unrelated() }\n")
+	future := time.Now().Add(3 * time.Hour)
+	os.Chtimes(filepath.Join(root, ".hyp", "context.yaml"), future, future)
+
+	r := mustAnalyze(t, root, "app/services/hash.go")
+	get, ok := routeByName(r, "GET /api/users/:id")
+	if !ok || get.Via != ViaUses || get.Through != "app/services/user.go" || strings.Join(get.Uses, ",") != "FindUser" {
+		t.Errorf("controllers/user.go uses FindUser from services/user.go, which uses hash.go: %+v", get)
+	}
+	if !strings.Contains(get.Reason, "from app/services/user.go (which uses this file)") {
+		t.Errorf("reason should name the file in between: %s", get.Reason)
+	}
+	// 以宣告為單位：只用到 services/user.go 裡與 hash.go 無關的宣告不算
+	if stats, ok := routeByName(r, "GET /admin/stats"); !ok || stats.Via != ViaPackage {
+		t.Errorf("controllers.Stats only calls Unrelated(), which does not use hash.go: %+v", stats)
+	}
+	if removed, _ := routeByName(r, "GET /api/removed"); removed.Via != ViaUses || strings.Join(removed.Uses, ",") != "Repo" {
+		t.Errorf("Repo.Find uses hash.go, so files that use Repo count: %+v", removed)
+	}
+	// 直接引用目標的檔案維持直接的說明
+	if order, _ := routeByName(r, "GET /api/orders/:id"); order.Via != ViaUses || order.Through != "" || strings.Join(order.Uses, ",") != "HashID" {
+		t.Errorf("order.go refers to hash.go directly: %+v", order)
+	}
+
+	// 直接引用目標的檔案不標成間接
+	r = mustAnalyze(t, root, "app/services/user.go")
+	if get, _ := routeByName(r, "GET /api/users/:id"); get.Via != ViaUses || get.Through != "" {
+		t.Errorf("a file that refers to the target directly is not 'through' anything: %+v", get)
+	}
+}

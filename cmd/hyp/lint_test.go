@@ -109,7 +109,7 @@ func TestLintUsesModuleRootFromSubdir(t *testing.T) {
 
 	// manifest 也從根目錄讀
 	os.MkdirAll(filepath.Join(root, ".hyp"), 0o755)
-	os.WriteFile(filepath.Join(root, ".hyp", "context.yaml"), []byte("lint:\n  total: 0\n  with_schema: 0\n  coverage: 0/0\n"), 0o644)
+	os.WriteFile(filepath.Join(root, ".hyp", "context.yaml"), []byte("routes:\n  - method: GET\n    path: /health\nlint:\n  total: 0\n  with_schema: 0\n  coverage: 0/0\n"), 0o644)
 	if err := runHyp(t, "lint", "--no-refresh"); err != nil {
 		t.Errorf("manifest at the module root not used: %v", err)
 	}
@@ -149,7 +149,7 @@ func main() {
 		t.Fatal(err)
 	}
 	// 磁碟上是一份過期而乾淨的 manifest
-	stale := []byte("lint:\n  total: 0\n  with_schema: 0\n  coverage: 0/0\n")
+	stale := []byte("routes:\n  - method: GET\n    path: /health\nlint:\n  total: 0\n  with_schema: 0\n  coverage: 0/0\n")
 	os.MkdirAll(".hyp", 0o755)
 	os.WriteFile(filepath.Join(".hyp", "context.yaml"), stale, 0o644)
 

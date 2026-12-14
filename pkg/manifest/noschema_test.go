@@ -58,3 +58,31 @@ func TestLintNoSchemaRoutes(t *testing.T) {
 		t.Errorf("report does not mention the exemption:\n%s", text)
 	}
 }
+
+// TestLintNoSchemaGroupAndAny：Group.NoSchema 的路徑相對於 Group；"ANY" 涵蓋 r.Any 註冊的所有方法。
+// 先前只有 Router 版本、路徑要寫完整前綴，NoSchema("ANY", …) 只會產生 stale_no_schema
+func TestLintNoSchemaGroupAndAny(t *testing.T) {
+	h := func(c *hypcontext.Context) {}
+	r := router.New()
+	schema.Global().Reset()
+	t.Cleanup(schema.Global().Reset)
+
+	hooks := r.NewGroup("/hooks")
+	hooks.POST("/stripe", h)
+	hooks.NoSchema("POST", "/stripe", "signed")
+	r.Any("/proxy", h)
+	r.NoSchema("any", "/proxy", "passes through")
+	r.Static("/static", t.TempDir())
+
+	rep := lintRoutes(r, schema.Global())
+	if rep.Total != 0 || len(rep.Warnings) != 0 {
+		t.Errorf("total = %d, warnings = %+v", rep.Total, rep.Warnings)
+	}
+	// GET / POST / PUT / PATCH / DELETE（HEAD 與 OPTIONS 本來就不檢查）加上 /hooks/stripe
+	if len(rep.Exempt) != 6 {
+		t.Errorf("exempt = %+v", rep.Exempt)
+	}
+	if rep.StaticRoutes == 0 {
+		t.Error("static routes should be counted so hyp lint can tell them from an empty project")
+	}
+}

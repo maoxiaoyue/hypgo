@@ -123,18 +123,20 @@ func init() {
 
 // lintResult 是 --json 的輸出；文字報告也由它產生
 type lintResult struct {
-	Source     string                `json:"source"`          // "project" 或 manifest 檔路徑；淺層檢查被略過時為空
-	Stale      string                `json:"stale,omitempty"` // 比 manifest 新的 .go 檔（只在讀檔時）
-	Coverage   string                `json:"coverage,omitempty"`
-	Total      int                   `json:"total"`
-	WithSchema int                   `json:"with_schema"`
-	Routes     int                   `json:"routes"`          // manifest 裡的路由總數（含非 REST 與忽略清單裡的）
-	NonREST    int                   `json:"non_rest_routes"` // 其中非 REST 協議的
-	Warnings   []lintJSONWarning     `json:"warnings"`
-	Exempt     []manifest.LintExempt `json:"exempt,omitempty"`
-	Deep       *lintJSONDeep         `json:"deep,omitempty"`
-	Failures   int                   `json:"failures"`
-	OK         bool                  `json:"ok"`
+	Source     string `json:"source"`          // "project" 或 manifest 檔路徑；淺層檢查被略過時為空
+	Stale      string `json:"stale,omitempty"` // 比 manifest 新的 .go 檔（只在讀檔時）
+	Coverage   string `json:"coverage,omitempty"`
+	Total      int    `json:"total"`
+	WithSchema int    `json:"with_schema"`
+	Routes     int    `json:"routes"`          // manifest 裡的路由總數（含非 REST 與忽略清單裡的）
+	NonREST    int    `json:"non_rest_routes"` // 其中非 REST 協議的
+	// StaticRoutes 靜態檔案路由的數量（不在 Routes 裡）
+	StaticRoutes int                   `json:"static_routes,omitempty"`
+	Warnings     []lintJSONWarning     `json:"warnings"`
+	Exempt       []manifest.LintExempt `json:"exempt,omitempty"`
+	Deep         *lintJSONDeep         `json:"deep,omitempty"`
+	Failures     int                   `json:"failures"`
+	OK           bool                  `json:"ok"`
 }
 
 type lintJSONWarning struct {
@@ -150,6 +152,8 @@ type lintJSONDeep struct {
 	Info       []lintJSONFinding `json:"info"`
 	Skipped    []lintJSONFinding `json:"skipped"`
 	LoadErrors []string          `json:"load_errors"`
+	// Unverified 讀取類路由（GET / DELETE…）的 handler 把 c 傳給追不到的函式：無法判定，也不算失敗
+	Unverified int `json:"unverified,omitempty"`
 }
 
 type lintJSONFinding struct {
@@ -247,7 +251,7 @@ func runLint(cmd *cobra.Command, args []string) error {
 		if len(args) > 0 {
 			dir = "." // 使用者給的套件樣式相對於當前目錄
 		}
-		rep, derr := lintdeep.Analyze(dir, args...)
+		rep, derr := lintdeep.AnalyzeFrom(root, dir, args...)
 		if derr != nil {
 			return fmt.Errorf("deep analyze failed: %w", derr)
 		}
@@ -308,9 +312,15 @@ func shallowReport(m *manifest.Manifest, res *lintResult, strict, quiet bool, sa
 	failures := hard
 	if strict {
 		failures += info
-		if nothing && res.Routes == 0 {
-			failures++ // 一條路由都沒有：--strict 視為失敗
-		}
+	}
+	// 一條路由都沒有就是失敗。先前只有 --strict 才算，而 --strict 同時讓所有資訊級發現失敗，
+	// 無法單獨開啟；--json 也沒有對應的項目，回的是 "ok": true。
+	// 只提供靜態檔案的專案不算（靜態路由不列在 manifest 的 routes）
+	res.StaticRoutes = lint.StaticRoutes
+	if nothing && res.Routes == 0 && lint.StaticRoutes == 0 {
+		failures++
+		res.Warnings = append(res.Warnings, lintJSONWarning{Kind: "no_routes", Level: "warning",
+			Message: "the project registered no routes: nothing was checked (does main() call the route registration function?)"})
 	}
 
 	switch {
@@ -331,10 +341,14 @@ func shallowReport(m *manifest.Manifest, res *lintResult, strict, quiet bool, sa
 func nothingReason(res *lintResult, zh bool) string {
 	rest := res.Routes - res.NonREST
 	switch {
+	case res.Routes == 0 && res.StaticRoutes > 0 && zh:
+		return fmt.Sprintf("○ 沒有需要檢查的 REST 路由：只有 %d 條靜態檔案路由", res.StaticRoutes)
+	case res.Routes == 0 && res.StaticRoutes > 0:
+		return fmt.Sprintf("only %d static file route(s)", res.StaticRoutes)
 	case res.Routes == 0 && zh:
-		return "⚠ 專案沒有註冊任何路由：沒有東西可以檢查（main() 有呼叫路由註冊函式嗎？加 --strict 時視為失敗）"
+		return "⚠ [no_routes] 專案沒有註冊任何路由：沒有東西可以檢查，視為失敗（main() 有呼叫路由註冊函式嗎？）"
 	case res.Routes == 0:
-		return "the project registered no routes; --strict fails on this"
+		return "no_routes: the project registered no routes"
 	case zh:
 		return fmt.Sprintf("○ 沒有需要檢查的 REST 路由：%d 條非 REST 協議的路由不在檢查範圍，%d 條 REST 路由在忽略清單或已用 NoSchema 排除", res.NonREST, rest)
 	}
@@ -354,5 +368,6 @@ func deepJSON(rep *lintdeep.Report) *lintJSONDeep {
 	for _, sk := range rep.Skipped {
 		out.Skipped = append(out.Skipped, lintJSONFinding{Route: sk.Route, Message: sk.Reason, Pos: sk.Pos})
 	}
+	out.Unverified = rep.Unverified
 	return out
 }

@@ -39,6 +39,9 @@ type LintReport struct {
 	Warnings   []LintWarning `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 	// Exempt 以 router.NoSchema 宣告、刻意不寫 Schema 的路由（不算進 Total）
 	Exempt []LintExempt `json:"exempt,omitempty" yaml:"exempt,omitempty"`
+	// StaticRoutes 靜態檔案路由的數量（不列在 routes、不檢查）。hyp lint 靠它分辨
+	// 「只提供靜態檔案」與「一條路由都沒註冊」
+	StaticRoutes int `json:"static_routes,omitempty" yaml:"static_routes,omitempty"`
 }
 
 // LintExempt 一條刻意不寫 Schema 的路由與理由

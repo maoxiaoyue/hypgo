@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/maoxiaoyue/hypgo/pkg/impact"
@@ -56,6 +57,8 @@ Limits:
 Flags:
   -f, --format    text or json (case-insensitive). With one file the JSON is the
                   report; with several it is {"reports": [...], "summary": {...}}
+      --summary   always print the combined summary, also for one file, so the
+                  JSON shape does not depend on how many files changed
       --fail-on   low, medium or high: exit non-zero when the (highest) risk
                   reaches that level. The levels are heuristics (see above), so
                   this suits a warning step better than a hard merge gate
@@ -64,7 +67,8 @@ Examples:
   hyp impact pkg/errors/catalog.go
   hyp impact -f json app/controllers/user.go
   hyp impact app/models/user.go app/services/user_service.go
-  hyp impact --fail-on high pkg/router/router.go`,
+  hyp impact --fail-on high pkg/router/router.go
+  hyp impact --summary -f json $(git diff --name-only --diff-filter=d main -- '*.go')`,
 	// 先前少給參數只回 "accepts 1 arg(s), received 0"
 	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
@@ -78,6 +82,7 @@ Examples:
 
 func init() {
 	impactCmd.Flags().StringP("format", "f", "text", "Output format: text or json")
+	impactCmd.Flags().Bool("summary", false, "Always print the combined summary ({reports, summary} in JSON), also for one file")
 	impactCmd.Flags().String("fail-on", "", "Exit non-zero when the risk reaches this level: low, medium or high")
 }
 
@@ -93,18 +98,31 @@ func runImpact(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("unknown --fail-on level %q (use low, medium or high)", failOn)
 	}
 
+	always, _ := cmd.Flags().GetBool("summary")
+
 	// 同一個檔案給了兩次只分析一次
 	var reports []*impact.ImpactReport
+	var skipped []string
 	seen := map[string]bool{}
 	for _, file := range args {
 		abs, err := filepath.Abs(file)
 		if err != nil {
 			return err
 		}
-		if key := strings.ToLower(filepath.Clean(abs)); seen[key] {
+		key := filepath.Clean(abs)
+		// 只有 Windows 的路徑不分大小寫。先前一律轉小寫：Linux 上 User.go 與 user.go 被當成同一個
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
 			continue
-		} else {
-			seen[key] = true
+		}
+		seen[key] = true
+		// 不存在的檔案（git diff 列出的已刪除檔案）略過並回報，其餘照常分析。
+		// 先前整個命令中止，其他檔案也沒有報告
+		if _, err := os.Stat(abs); os.IsNotExist(err) && len(args) > 1 {
+			skipped = append(skipped, filepath.ToSlash(file))
+			continue
 		}
 		report, err := impact.Analyze(file, moduleRoot(file))
 		if err != nil {
@@ -112,10 +130,16 @@ func runImpact(cmd *cobra.Command, args []string) error {
 		}
 		reports = append(reports, report)
 	}
+	if len(reports) == 0 {
+		return fmt.Errorf("none of the files exist: %s", strings.Join(skipped, ", "))
+	}
+	for _, f := range skipped {
+		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %s not found (deleted?): skipped; what depended on it is not analysed\n", f)
+	}
 
 	out := cmd.OutOrStdout()
 	highest := reports[0].Risk
-	if len(reports) == 1 {
+	if len(reports) == 1 && len(skipped) == 0 && !always {
 		output := impact.FormatReport(reports[0])
 		if format == "json" {
 			var err error
@@ -126,6 +150,7 @@ func runImpact(cmd *cobra.Command, args []string) error {
 		fmt.Fprint(out, output)
 	} else {
 		summary := impact.Summarize(reports)
+		summary.Skipped = skipped
 		highest = summary.Risk
 		if format == "json" {
 			data, err := json.MarshalIndent(struct {

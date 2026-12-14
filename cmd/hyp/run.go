@@ -39,7 +39,10 @@ var runSkipDirs = map[string]bool{
 	"vendor": true, "logs": true, "tmp": true, "node_modules": true, "testdata": true,
 }
 
-// ttyInterrupt hyp run 是被 SIGINT 結束的。Unix 的終端機把 Ctrl+C 送給整個前景行程群組，
+// runIgnore --ignore 列出的目錄或檔案
+var runIgnore []string
+
+// ttyInterrupt hyp run 是被 SIGINT 結束的（是不是終端機的 Ctrl+C 另由 inForegroundGroup 判斷）。Unix 的終端機把 Ctrl+C 送給整個前景行程群組，
 // 應用程式已經收到一次，不能再補一個訊號（見 run_other.go 的 interruptChild）
 var ttyInterrupt atomic.Bool
 
@@ -51,6 +54,7 @@ func (e exitCodeError) Error() string { return "exit status " + strconv.Itoa(int
 func init() {
 	runCmd.Flags().BoolVarP(&watch, "watch", "w", true, "Rebuild and restart on .go / .yaml / .html changes (--watch=false to disable)")
 	runCmd.Flags().StringVarP(&runPkg, "pkg", "p", ".", "Main package to build")
+	runCmd.Flags().StringSliceVar(&runIgnore, "ignore", nil, "Directory or file not to watch (name, or path from the project root); repeatable")
 }
 
 var runCmd = &cobra.Command{
@@ -63,6 +67,11 @@ With --watch (default) the project tree is watched: any change to a .go file
 the binary, stops the running process and starts the new one. .git, vendor,
 logs, tmp, testdata, node_modules, hidden directories (.hyp, .idea, ...) and
 hidden files are not watched. A failed build keeps the previous process running.
+
+--ignore leaves out more: a name (public) matches a directory or file of that name
+anywhere in the tree, a path (web/dist) is taken from the project root. Use it when
+the application writes .html / .yaml files into the project as it starts, which
+would otherwise rebuild it in a loop.
 
 The running process is asked to stop (SIGTERM on Unix, Ctrl+Break on Windows)
 so the server shuts down gracefully, and is killed after 10s. The new process
@@ -77,6 +86,7 @@ Examples:
   hyp run                    Build, run and hot reload
   hyp run --watch=false      Build and run once
   hyp run -p ./cmd/server    Main package outside the project root
+  hyp run --ignore public    Do not rebuild when files under public/ change
   hyp run -- serve --port 9  Pass arguments to the application`,
 	// 沒有 -- 的位置參數一律回錯（打錯的子命令不會被當成應用程式的參數）
 	Args: func(cmd *cobra.Command, args []string) error {
@@ -375,12 +385,48 @@ func skipWatchDir(name string) bool {
 	return (strings.HasPrefix(name, ".") && name != ".") || runSkipDirs[name]
 }
 
+// watchIgnored 判斷 path 是否在 --ignore 列出的範圍內：沒有斜線的項目比對路徑上任何一段的名稱，
+// 有斜線的當成相對於專案根目錄（hyp run 的工作目錄）的路徑。
+// 先前略過清單是固定的：應用程式啟動時在專案內寫出 .html（報表、產生的頁面）就會不停重建重啟
+func watchIgnored(path string, ignore []string) bool {
+	if len(ignore) == 0 {
+		return false
+	}
+	if filepath.IsAbs(path) {
+		if wd, err := os.Getwd(); err == nil {
+			if rel, err := filepath.Rel(wd, path); err == nil {
+				path = rel
+			}
+		}
+	}
+	rel := filepath.ToSlash(filepath.Clean(path))
+	for _, item := range ignore {
+		item = strings.Trim(filepath.ToSlash(filepath.Clean(strings.TrimSpace(item))), "/")
+		item = strings.TrimPrefix(item, "./")
+		if item == "" || item == "." {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			if rel == item || strings.HasPrefix(rel, item+"/") {
+				return true
+			}
+			continue
+		}
+		for _, seg := range strings.Split(rel, "/") {
+			if seg == item {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isWatchedFile 判斷檔案變更是否需要重建：.go（測試檔除外）、.yaml / .yml、go.mod，
 // 以及 .html / .tmpl（web 模板以 //go:embed 編進執行檔，先前改了樣板不會重載）。
 // 點開頭的檔案不算：Emacs 的鎖檔 .#main.go 每次開始編輯都會出現
 func isWatchedFile(path string) bool {
 	name := filepath.Base(path)
-	if strings.HasPrefix(name, ".") {
+	if strings.HasPrefix(name, ".") || watchIgnored(path, runIgnore) {
 		return false
 	}
 	switch filepath.Ext(name) {

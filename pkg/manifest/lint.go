@@ -75,7 +75,11 @@ func lintRoutes(r *router.Router, reg *schema.Registry) *LintReport {
 		if ri.Method == "HEAD" || ri.Method == "OPTIONS" {
 			continue // HEAD / OPTIONS 回的是標頭，不需 schema（r.Any 帶出的 OPTIONS 先前被報 no_schema）
 		}
-		if isLintIgnored(ri.Path) || isStaticRoute(ri.HandlerNames) {
+		if isStaticRoute(ri.HandlerNames) {
+			rep.StaticRoutes++
+			continue
+		}
+		if isLintIgnored(ri.Path) {
 			continue
 		}
 		key := ri.Method + " " + ri.Path
@@ -86,8 +90,13 @@ func lintRoutes(r *router.Router, reg *schema.Registry) *LintReport {
 
 		s, ok := reg.Get(ri.Method, ri.Path)
 		// router.NoSchema 宣告的路由：不回報、不算進覆蓋率，列在 Exempt
-		if reason, isExempt := exempt[key]; isExempt && !ok {
-			usedExempt[key] = true
+		// "ANY path" 涵蓋這個路徑的所有方法。先前 r.Any 註冊的路由要逐個方法宣告
+		exemptKey := key
+		if _, isExempt := exempt[exemptKey]; !isExempt {
+			exemptKey = "ANY " + ri.Path
+		}
+		if reason, isExempt := exempt[exemptKey]; isExempt && !ok {
+			usedExempt[exemptKey] = true
 			rep.Exempt = append(rep.Exempt, LintExempt{Route: key, Reason: reason})
 			continue
 		}

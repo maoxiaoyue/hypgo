@@ -10,6 +10,9 @@ package impact
 import (
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path"
 	"path/filepath"
@@ -57,6 +60,134 @@ type ImpactReport struct {
 type FileUse struct {
 	File string   `json:"file"`           // 檔名
 	Uses []string `json:"uses,omitempty"` // 用到的符號（含未匯出的）
+}
+
+// followSamePackage 再往外追一層：同套件內引用了目標的檔案（bridge）裡，真的用到目標的那些宣告，
+// 引用它們的檔案也算與目標有關。
+// 先前只看直接引用目標的檔案：services/hash.go 的函式只被同套件的 auth_service.go 呼叫時，
+// auth 的路由全部降成「只落在受影響的套件裡」，文字報告只給數字。
+// 只追一層、只經過同套件的檔案，而且以宣告為單位（方法算在 receiver 的型別上）：
+// 以整個檔案為單位、或沿著所有引用關係一路追下去，又會回到「列出整份路由表」
+func (p *project) followSamePackage(targetPkg, absTarget string, bridges []FileUse, usage *usageIndex) {
+	if usage.through == nil {
+		usage.through = map[string]string{}
+	}
+	dir := filepath.Dir(absTarget)
+	add := func(file string, names []string, carriers map[string]bool, bridge string) {
+		if file == absTarget || usage.byFile[file] != nil {
+			return // 直接引用目標的檔案維持原樣
+		}
+		used := map[string]bool{}
+		for _, name := range names {
+			if carriers[name] {
+				used[name] = true
+			}
+		}
+		if len(used) == 0 {
+			return
+		}
+		usage.byFile[file] = used
+		usage.through[file] = bridge
+	}
+	for _, b := range bridges {
+		file := filepath.Join(dir, b.File)
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		carriers := declsUsing(file, b.Uses)
+		if len(carriers) == 0 {
+			continue
+		}
+		decls, err := parseFileDecls(file)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(p.root, file)
+		if err != nil {
+			rel = file
+		}
+		rel = filepath.ToSlash(rel)
+		outside := p.scanUsage(targetPkg, decls, &ImpactReport{})
+		for f, names := range outside.byFile {
+			add(f, sortedKeys(names), carriers, rel)
+		}
+		for _, fu := range p.samePackageUses(targetPkg, file, decls) {
+			add(filepath.Join(dir, fu.File), fu.Uses, carriers, rel)
+		}
+	}
+}
+
+// declsUsing 回傳 file 裡用到 names 之一的套件層級宣告的名稱；方法算在 receiver 的型別上
+func declsUsing(file string, names []string) map[string]bool {
+	f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil
+	}
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	refers := func(n ast.Node) bool {
+		found := false
+		ast.Inspect(n, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && want[id.Name] {
+				found = true
+			}
+			return !found
+		})
+		return found
+	}
+	out := map[string]bool{}
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if !refers(d) {
+				continue
+			}
+			name := d.Name.Name
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				name = recvTypeName(d.Recv.List[0].Type)
+			}
+			if name != "" {
+				out[name] = true
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if !refers(spec) {
+					continue
+				}
+				switch sp := spec.(type) {
+				case *ast.TypeSpec:
+					out[sp.Name.Name] = true
+				case *ast.ValueSpec:
+					for _, id := range sp.Names {
+						out[id.Name] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// recvTypeName 取 receiver 的型別名稱（去掉指標與型別參數）
+func recvTypeName(e ast.Expr) string {
+	for {
+		switch x := e.(type) {
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.Ident:
+			return x.Name
+		default:
+			return ""
+		}
+	}
 }
 
 // DependentFile 直接依賴此套件的套件
@@ -164,6 +295,7 @@ func Analyze(targetFile string, projectRoot string) (*ImpactReport, error) {
 				usage.byFile[file][name] = true
 			}
 		}
+		proj.followSamePackage(targetPkg, absTarget, report.SamePackage, usage)
 	}
 
 	if !report.IsTestFile {

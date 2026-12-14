@@ -179,7 +179,8 @@ func writeRoutes(sb *strings.Builder, report *ImpactReport) {
 	}
 	if n := count[ViaPackage]; n > 0 {
 		fmt.Fprintf(sb, "  %d more route(s) have their handler or registration in an affected package but in a file that does not refer to this one\n"+
-			"  (method calls are not tracked, so some may still depend on it; -f json lists them with via: \"package\")\n", n)
+			"  (only files that refer to this one, or to a file of its package that does, are followed, and method calls are not tracked:\n"+
+			"  some may still depend on it; -f json lists them with via: \"package\")\n", n)
 	}
 	sb.WriteString("\n")
 }

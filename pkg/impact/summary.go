@@ -20,6 +20,8 @@ type Summary struct {
 	UntestedPackages []string `json:"untested_packages,omitempty"` // 受影響但沒有測試的套件
 	TestCommand      string   `json:"test_command,omitempty"`      // 合併後的 go test 指令
 	NextSteps        []string `json:"next_steps,omitempty"`
+	// Skipped 給了但不存在的檔案（分支上刪除的檔案）：沒有報告
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 // SummaryFile 一個檔案的風險等級
@@ -117,10 +119,17 @@ func Summarize(reports []*ImpactReport) *Summary {
 // FormatSummary 輸出合併摘要（接在各檔案的報告之後）
 func FormatSummary(s *Summary) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Combined (%d files)\n", len(s.Files))
+	if len(s.Files) == 1 {
+		sb.WriteString("Combined (1 file)\n")
+	} else {
+		fmt.Fprintf(&sb, "Combined (%d files)\n", len(s.Files))
+	}
 	fmt.Fprintf(&sb, "Highest risk: %s\n", s.Risk)
 	for _, f := range s.Files {
 		fmt.Fprintf(&sb, "  %-6s %s\n", f.Risk, f.Target)
+	}
+	for _, f := range s.Skipped {
+		fmt.Fprintf(&sb, "  %-6s %s (not found: deleted? what depended on it is not analysed)\n", "-", f)
 	}
 	sb.WriteString("\n")
 

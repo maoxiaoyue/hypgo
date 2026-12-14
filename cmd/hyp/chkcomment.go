@@ -291,13 +291,20 @@ type commentToggleSet struct {
 	cfg  *config.CommentConfig
 }
 
-// commentTogglesFor 從 filename 所在目錄往上找含 .hyp/ 的目錄，讀其 .hyp/comment.yaml；
-// 找不到 .hyp/ 時退回 CWD。檔案不存在用預設值，解析失敗時警告並用預設值。
+// commentTogglesFor 從 filename 所在目錄往上找含 .hyp/ 的目錄（到 module 根目錄為止），讀其 .hyp/comment.yaml；
+// 找不到 .hyp/ 也不在 module 內時退回 CWD。檔案不存在用預設值，解析失敗時警告並用預設值。
 func commentTogglesFor(filename string, cache map[string]commentToggleSet) commentToggleSet {
 	root := ""
 	if abs, err := filepath.Abs(filepath.Dir(filename)); err == nil {
 		for dir := abs; ; {
 			if info, err := os.Stat(filepath.Join(dir, ".hyp")); err == nil && info.IsDir() {
+				root = dir
+				break
+			}
+			// 只找到 module 根目錄為止，與 hyp generate 讀 comment.yaml 的範圍相同。先前繼續往上：
+			// monorepo 上層的 .hyp/comment.yaml 開了 ai_comment 時，生成器不讀它而這裡讀，
+			// 剛生成的程式碼就不符合 chkcomment
+			if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 				root = dir
 				break
 			}
