@@ -574,8 +574,8 @@ func main() {
 	// 註冊 CLI 命令 Schema（Protocol "cli"；供 hyp context / contract 理解命令介面）
 	commands.RegisterSchemas()
 
+	// 錯誤訊息已由 cobra 印出（Error: ...），這裡只設定結束碼
 	if err := commands.Execute(cfg); err != nil {
-		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }

@@ -2,8 +2,10 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -238,7 +240,7 @@ func (g generator) controller() error {
 	if setupCreated {
 		fmt.Printf("   4. In main.go → call: routers.Setup(app.Server().Router())\n")
 	}
-	tidyHint()
+	g.tidyIfNeeded()
 	return nil
 }
 
@@ -249,7 +251,7 @@ func (g generator) model() error {
 	c := g.camel()
 	fmt.Printf("✅ Generated: app/models/%s.go\n", g.lower())
 	fmt.Printf("   Includes: %s, Create%sReq, Update%sReq, %sResp, %sListResp\n", c, c, c, c, c)
-	tidyHint()
+	g.tidyIfNeeded()
 	return nil
 }
 
@@ -261,7 +263,7 @@ func (g generator) service() error {
 	if !fileExists(g.dir("app", "models", g.lower()+".go")) {
 		fmt.Printf("   It uses models.%sResp and friends: run hyp generate model %s\n", g.camel(), g.lower())
 	}
-	tidyHint()
+	g.tidyIfNeeded()
 	return nil
 }
 
@@ -342,6 +344,44 @@ func (g generator) requireModule(path, genType, project string) error {
 // tidyHint：生成的程式碼可能 import 專案還沒用到的套件（CLI 專案裡的 hidb、bun）
 func tidyHint() {
 	fmt.Printf("   If the build reports a missing module or go.sum entry: go mod tidy\n")
+}
+
+// needsTidy 判斷 go list 的輸出是否代表「go.mod 已要求該 module，只是 go.sum 少了它的相依」。
+// 只認「某個被 import 的套件」缺 go.sum 這一種：module 根本沒被 require 時（離線、尚未 go get）tidy 要連網；
+// require 了還沒用到的 module 缺 go.sum（missing go.sum entry for go.mod file）時 tidy 會把那條 require 拿掉。
+// 這兩種都留給使用者決定
+func needsTidy(goListOutput []byte) bool {
+	return bytes.Contains(goListOutput, []byte("missing go.sum entry for module providing package"))
+}
+
+// tidyIfNeeded 生成的程式碼引入了 go.sum 沒有的套件時代為執行 go mod tidy，否則只印提示。
+// 先前一律只印提示：web 專案（go.sum 沒有 pkg/hidb 的相依）在 hyp generate controller 之後
+// go build / hyp lint / hyp context / hyp migrate 全部失敗，Go 建議的 go get …@v0.9.2 還是錯的
+func (g generator) tidyIfNeeded() {
+	list := exec.Command("go", "list", "-e", "-deps", "-f", "{{with .Error}}{{.Err}}{{end}}", "./...")
+	list.Dir = g.dir()
+	out, _ := list.CombinedOutput()
+	if !needsTidy(out) {
+		tidyHint()
+		return
+	}
+	tidy := exec.Command("go", "mod", "tidy")
+	tidy.Dir = g.dir()
+	if msg, err := tidy.CombinedOutput(); err != nil {
+		fmt.Printf("   ⚠️  go.sum lacks modules the generated code needs and `go mod tidy` failed (%v):\n%s", err, indentLines(string(msg), "      "))
+		fmt.Printf("   The project will not build until go mod tidy succeeds.\n")
+		return
+	}
+	fmt.Printf("   Ran go mod tidy: go.sum lacked modules the generated code imports.\n")
+}
+
+// indentLines 每一行前面加上 prefix
+func indentLines(s, prefix string) string {
+	s = strings.TrimRight(s, "\r\n")
+	if s == "" {
+		return ""
+	}
+	return prefix + strings.ReplaceAll(s, "\n", "\n"+prefix) + "\n"
 }
 
 func fileExists(path string) bool {
