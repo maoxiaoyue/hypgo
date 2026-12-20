@@ -130,7 +130,7 @@ func Register(r *router.Router, ctrl Ctrl, parent *router.Group) {
 	r.Schema(schema.Route{Method: "POST", Path: "/gen-t", Input: Req{}}).Handle(gen.ByT)       // skipped
 
 	// handler 無法定位
-	r.Schema(schema.Route{Method: "POST", Path: "/factory", Input: Req{}}).Handle(factory()) // skipped
+	r.Schema(schema.Route{Method: "POST", Path: "/factory", Input: Req{}}).Handle(factory()) // 通過
 
 	// 前面的 handler：只提供「有綁定」的證據
 	r.Schema(schema.Route{Method: "POST", Path: "/mw-unknown", Input: Req{}}).Handle(ctrl.viaInterface, noBind)   // no_bindinput

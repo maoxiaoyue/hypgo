@@ -32,7 +32,9 @@ func TestSecondRoundFindings(t *testing.T) {
 		"POST /mw-binds-wrong":  KindInputMismatch,
 		"POST /mw-factory":      KindNoBindInput,
 		"POST /var-wrong":       KindInputMismatch,
-		"GET /get-wrong":        KindInputMismatch,
+		// factory() 只有一個 return、回傳具名函式 noBind：解析得出來（先前略過）
+		"POST /last-factory": KindInputMismatch,
+		"GET /get-wrong":     KindInputMismatch,
 	}
 	for route, kind := range want {
 		if kinds[route] != kind {
@@ -54,17 +56,17 @@ func TestSecondRoundFindings(t *testing.T) {
 	}
 
 	skipped := skippedRoutes(rep)
-	for _, route := range []string{"POST /wrong-any-bind", "POST /last-factory", "POST /var-swapped"} {
+	for _, route := range []string{"POST /wrong-any-bind", "POST /var-swapped"} {
 		if _, ok := skipped[route]; !ok {
 			t.Errorf("%s should be skipped; skipped = %v", route, skipped)
 		}
 	}
-	if len(skipped) != 3 {
-		t.Errorf("skipped = %v, want 3 routes", skipped)
+	if len(skipped) != 2 {
+		t.Errorf("skipped = %v, want 2 routes", skipped)
 	}
-	// 6 條 finding + 4 條通過（/mw-binds、/mw-factory-binds、/var-right、GET /get-bound）
-	if rep.Analyzed != 6+4 {
-		t.Errorf("Analyzed = %d, want 10", rep.Analyzed)
+	// 7 條 finding + 4 條通過（/mw-binds、/mw-factory-binds、/var-right、GET /get-bound）
+	if rep.Analyzed != 7+4 {
+		t.Errorf("Analyzed = %d, want 11", rep.Analyzed)
 	}
 }
 

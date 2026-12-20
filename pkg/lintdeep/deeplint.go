@@ -337,18 +337,31 @@ func (a *fileAnalyzer) inspectRoute(routeExpr ast.Expr, prefix string, handlers 
 	// 前面的 handler 只提供「有綁定」的證據：它們把 c 傳給追不到的函式不影響判定。先前算：
 	// Handle(authMW, create) 的 authMW 經介面呼叫 auther.Check(c)，沒綁定的 create 就從
 	// no_bindinput 變成略過，不加 --strict 即通過
-	scan := &bindScan{idx: a.idx, visited: map[*ast.BlockStmt]bool{}}
+	scan := &bindScan{idx: a.idx}
+	// opaqueBinder：前面有同一個 module 的工廠函式，找得到它卻定位不出回傳的閉包，綁定可能在裡面。
+	// earlierUnknown：前面的 handler 把 c 傳給了追不到的函式
+	opaqueBinder, earlierUnknown := false, false
 	for i, h := range handlers {
+		last := i == len(handlers)-1
 		body, hpkg, ok := resolveHandlerBody(h, a.p, a.idx)
 		if !ok {
-			if i == len(handlers)-1 {
+			if last {
 				a.skip(route, "handler 不是具名函式或 inline 函式（工廠函式的回傳值、被重新賦值的函式變數或介面方法），無法定位本體", lit)
 				return
 			}
+			if call, isCall := ast.Unparen(h).(*ast.CallExpr); isCall {
+				if _, _, found := resolveHandlerBody(call.Fun, a.p, a.idx); found {
+					opaqueBinder = true
+				}
+			}
 			continue
 		}
+		// 每個 handler 各自記錄看過的本體。先前共用一份：Handle(mw, h) 的 mw 與 h 呼叫同一個 helper 時，
+		// h 那一次直接返回，helper 裡追不到的呼叫沒有再標記，h 就從略過變成 no_bindinput
+		scan.visited = map[*ast.BlockStmt]bool{}
 		scan.walk(body, hpkg, 0)
-		if i < len(handlers)-1 {
+		if !last {
+			earlierUnknown = earlierUnknown || scan.unknownCall
 			scan.unknownCall = false
 		}
 	}
@@ -358,6 +371,15 @@ func (a *fileAnalyzer) inspectRoute(routeExpr ast.Expr, prefix string, handlers 
 			a.rep.Analyzed++
 			return // 至少一個 BindInput 綁到宣告型別 → 通過
 		}
+	}
+	// 先前 Handle(bindVar(), create)（bindVar 把閉包存進變數再回傳）被報成 no_bindinput
+	if opaqueBinder {
+		if len(scan.bound) == 0 && !isWritable(method) {
+			a.rep.Unverified++
+		} else {
+			a.skip(route, "前面的 handler 是工廠函式的回傳值，定位不出它回傳的閉包（多個 return，或先存進變數），綁定可能在裡面，無法判定", lit)
+		}
+		return
 	}
 	pos := a.pos(lit)
 	if len(scan.bound) == 0 {
@@ -373,12 +395,12 @@ func (a *fileAnalyzer) inspectRoute(routeExpr ast.Expr, prefix string, handlers 
 		}
 		if isWritable(method) {
 			a.rep.Analyzed++
-			a.rep.Findings = append(a.rep.Findings, Finding{
-				Route:   route,
-				Kind:    KindNoBindInput,
-				Message: fmt.Sprintf("handler 未呼叫 c.BindInput，宣告的 Input(%s) 不會被解析或驗證（Contract Testing 抓不到此缺口）", typeName(inputType)),
-				Pos:     pos,
-			})
+			msg := fmt.Sprintf("handler 未呼叫 c.BindInput，宣告的 Input(%s) 不會被解析或驗證（Contract Testing 抓不到此缺口）", typeName(inputType))
+			// 前面的 handler 只提供「有綁定」的證據，它追不到的呼叫不讓這條路由略過；但綁定真的在那裡面時這是誤報
+			if earlierUnknown {
+				msg += "；前面的 handler 把 c 傳給無法追蹤的函式，若綁定在那裡面，請改在 handler 內直接綁定"
+			}
+			a.rep.Findings = append(a.rep.Findings, Finding{Route: route, Kind: KindNoBindInput, Message: msg, Pos: pos})
 			return
 		}
 		// GET / DELETE 等：BindInput 會綁 query，沒有呼叫時宣告的 Input 與它的 validate 標籤都不生效。
@@ -506,18 +528,22 @@ func resolveHandlerBody(expr ast.Expr, p *packages.Package, idx map[types.Object
 	case *ast.FuncLit:
 		return h.Body, p, true
 	case *ast.CallExpr:
-		// 工廠函式：本體最後直接 return func(c) {...} 的，掃那個閉包。
-		// 先前 Handle(bindAs(), create) 的綁定看不到，被報成 no_bindinput
+		// 工廠函式：本體只有最後那一個 return，回傳閉包或具名函式的，掃它回傳的那一個。
+		// 先前 Handle(bindAs(), create) 的綁定看不到，被報成 no_bindinput。
+		// 有其他 return 時不解析：先前只看最後一個，if 分支裡回傳的才是實際的 handler 時被報成 input_mismatch
 		body, fpkg, ok := resolveHandlerBody(h.Fun, p, idx)
-		if !ok || len(body.List) == 0 {
+		if !ok {
 			return nil, nil, false
 		}
-		if ret, ok := body.List[len(body.List)-1].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-			if lit, ok := ast.Unparen(ret.Results[0]).(*ast.FuncLit); ok {
-				return lit.Body, fpkg, true
-			}
+		ret := onlyReturn(body)
+		if ret == nil || len(ret.Results) != 1 {
+			return nil, nil, false
 		}
-		return nil, nil, false
+		// 回傳另一個呼叫的結果不再往下追（遞迴的工廠會追不完）
+		if _, isCall := ast.Unparen(ret.Results[0]).(*ast.CallExpr); isCall {
+			return nil, nil, false
+		}
+		return resolveHandlerBody(ret.Results[0], fpkg, idx)
 	case *ast.IndexExpr:
 		return resolveHandlerBody(h.X, p, idx)
 	case *ast.IndexListExpr:
@@ -539,6 +565,32 @@ func resolveHandlerBody(expr ast.Expr, p *packages.Package, idx map[types.Object
 		return nil, nil, false
 	}
 	return fd.body, fd.pkg, true
+}
+
+// onlyReturn 回傳函式本體唯一的 return：它必須是最後一個陳述式，巢狀閉包裡的不算。
+// 有第二個 return 時回 nil。
+func onlyReturn(body *ast.BlockStmt) *ast.ReturnStmt {
+	if len(body.List) == 0 {
+		return nil
+	}
+	last, ok := body.List[len(body.List)-1].(*ast.ReturnStmt)
+	if !ok {
+		return nil
+	}
+	count := 0
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			count++
+		}
+		return true
+	})
+	if count != 1 {
+		return nil
+	}
+	return last
 }
 
 // bindScan 收集 handler（含它把 c 傳去的 helper）裡所有 BindInput 綁定的型別。

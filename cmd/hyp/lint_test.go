@@ -19,7 +19,8 @@ type Other struct{}
 
 func right(c *hypcontext.Context) { var r Req; c.BindInput(&r) }
 func wrong(c *hypcontext.Context) { var o Other; c.BindInput(&o) }
-func make1() hypcontext.HandlerFunc { return right }
+// 閉包先存進變數：定位不出回傳的是哪一個，列為略過
+func make1() hypcontext.HandlerFunc { h := right; return h }
 func main() { reg(router.New()) }
 `
 

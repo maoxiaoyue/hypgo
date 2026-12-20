@@ -56,3 +56,28 @@ func TestWebAndCLITemplates(t *testing.T) {
 		t.Errorf("CLI main.go should exit non-zero without printing the error a second time:\n%s", got)
 	}
 }
+
+// TestDroppedRequires：go mod tidy 拿掉的 require 要列出來。
+// 先前自動執行的 tidy 把剛 go get、還沒 import 的套件移除，畫面只說「Ran go mod tidy」
+func TestDroppedRequires(t *testing.T) {
+	before := []byte("module m\n\ngo 1.24\n\nrequire (\n\ta.example/x v1.0.0\n\tb.example/uuid v1.6.0 // indirect\n\tc.example/y v0.2.0 // indirect\n)\n")
+	after := []byte("module m\n\ngo 1.24\n\nrequire (\n\ta.example/x v1.0.0\n\tc.example/y v0.2.0\n\td.example/new v1.0.0 // indirect\n)\n")
+	got := droppedRequires(before, after)
+	if len(got) != 1 || got[0] != "b.example/uuid@v1.6.0" {
+		t.Errorf("droppedRequires = %v, want [b.example/uuid@v1.6.0]", got)
+	}
+	if got := droppedRequires(before, before); len(got) != 0 {
+		t.Errorf("nothing was removed: %v", got)
+	}
+}
+
+// hyp lint 的說明要與行為一致：沒有路由時預設就失敗。先前仍寫只有 --strict 才失敗
+func TestLintHelpDescribesNoRoutes(t *testing.T) {
+	long := lintCmd.Long
+	if strings.Contains(long, "--strict fails when the project registered no routes") {
+		t.Error("help still describes the old --strict-only behaviour")
+	}
+	if !strings.Contains(long, "registered no routes at all; the project could not be run") {
+		t.Error("exit code 1 should list a project with no routes")
+	}
+}

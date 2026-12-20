@@ -44,8 +44,9 @@ It is then not reported, not counted in the coverage, and listed with its reason
 in the manifest's lint.exempt.
 
 When there are no REST routes to check, nothing is marked as passing: the report
-says so, and --strict fails when the project registered no routes at all (a
-dropped routers.Setup call looks exactly like that).
+says so. A project that registered no routes at all fails the check, with or
+without --strict (a dropped routers.Setup call looks exactly like that); one that
+only serves static files does not.
 
 Running the project means main() runs up to server.Start(): it has to get there
 without a database or other services, and whatever it does on the way (opening
@@ -79,7 +80,7 @@ skipped (never silently counted as passing).
 Exit codes:
   0   no actionable warnings
   1   one or more warnings (info-level ones only fail with --strict); the project
-      could not be run to collect its routes;
+      registered no routes at all; the project could not be run to collect its routes;
       any deep finding or package load error (compile errors, patterns matching
       nothing); skipped routes with --strict; a manifest with no lint section;
       a manifest named with -f that cannot be read; package arguments without --deep

@@ -75,7 +75,7 @@ func TestEdgeSkipped(t *testing.T) {
 	routes := skippedRoutes(rep)
 	for _, route := range []string{
 		"? /var-method", "POST /generic-helper", "POST /interface", "POST /method-value",
-		"POST /any-input", "POST /gen-t", "POST /factory",
+		"POST /any-input", "POST /gen-t",
 	} {
 		if _, ok := routes[route]; !ok {
 			t.Errorf("%s should be skipped; skipped = %v", route, routes)
@@ -92,8 +92,8 @@ func TestEdgeSkipped(t *testing.T) {
 	if nonLiteral != 4 {
 		t.Errorf("non-literal routes skipped = %d, want 4: %+v", nonLiteral, rep.Skipped)
 	}
-	if len(rep.Skipped) != 8+4 {
-		t.Errorf("skipped = %d, want 12: %+v", len(rep.Skipped), rep.Skipped)
+	if len(rep.Skipped) != 7+4 {
+		t.Errorf("skipped = %d, want 11: %+v", len(rep.Skipped), rep.Skipped)
 	}
 }
 
@@ -106,6 +106,7 @@ func TestEdgeCorrectRoutesPass(t *testing.T) {
 		"POST /helper", "POST /chain", "POST /handler-arg", "POST /alias", "POST /ptr-alias",
 		"POST /alias-input", "POST /pointer-input", "POST /slice", "POST /nil-input",
 		"GET /get-unknown",
+		"POST /factory", // 工廠只有一個 return、回傳具名函式 rightBind（先前略過）
 	} {
 		if k, ok := kinds[route]; ok {
 			t.Errorf("%s reported as %s", route, k)
@@ -114,9 +115,9 @@ func TestEdgeCorrectRoutesPass(t *testing.T) {
 			t.Errorf("%s skipped: %s", route, r)
 		}
 	}
-	// 16 條 finding + 9 條通過（/nil-input 沒有 Input；GET /get-unknown 沒有東西可驗證，都不計入）
-	if rep.Analyzed != 16+9 {
-		t.Errorf("Analyzed = %d, want 25", rep.Analyzed)
+	// 16 條 finding + 10 條通過（/nil-input 沒有 Input；GET /get-unknown 沒有東西可驗證，都不計入）
+	if rep.Analyzed != 16+10 {
+		t.Errorf("Analyzed = %d, want 26", rep.Analyzed)
 	}
 }
 

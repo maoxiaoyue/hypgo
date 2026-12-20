@@ -365,6 +365,7 @@ func (g generator) tidyIfNeeded() {
 		tidyHint()
 		return
 	}
+	before, _ := os.ReadFile(g.dir("go.mod"))
 	tidy := exec.Command("go", "mod", "tidy")
 	tidy.Dir = g.dir()
 	if msg, err := tidy.CombinedOutput(); err != nil {
@@ -373,6 +374,35 @@ func (g generator) tidyIfNeeded() {
 		return
 	}
 	fmt.Printf("   Ran go mod tidy: go.sum lacked modules the generated code imports.\n")
+	// tidy 整理整份 go.mod：剛 go get、還沒 import 的套件也被拿掉。先前畫面沒有提到
+	after, _ := os.ReadFile(g.dir("go.mod"))
+	if dropped := droppedRequires(before, after); len(dropped) > 0 {
+		fmt.Printf("   ⚠️  go mod tidy also removed requires nothing imports yet: %s\n", strings.Join(dropped, ", "))
+		fmt.Printf("      go get them again when you start using them.\n")
+	}
+}
+
+// droppedRequires 列出 before 的 go.mod 有、after 沒有的 require（path@version，依 before 的順序）
+func droppedRequires(before, after []byte) []string {
+	bf, err := modfile.Parse("go.mod", before, nil)
+	if err != nil {
+		return nil
+	}
+	af, err := modfile.Parse("go.mod", after, nil)
+	if err != nil {
+		return nil
+	}
+	kept := map[string]bool{}
+	for _, r := range af.Require {
+		kept[r.Mod.Path] = true
+	}
+	var dropped []string
+	for _, r := range bf.Require {
+		if !kept[r.Mod.Path] {
+			dropped = append(dropped, r.Mod.Path+"@"+r.Mod.Version)
+		}
+	}
+	return dropped
 }
 
 // indentLines 每一行前面加上 prefix
