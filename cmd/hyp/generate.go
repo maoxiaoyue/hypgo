@@ -2,8 +2,10 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -154,15 +156,17 @@ func (g generator) controller() error {
 	}
 
 	// 沿用既有的 model / service 之前，確認它有 controller 要用的名稱。
-	// 先前手寫的 app/models/user.go 只有 User 時照樣生成，service 與 controller 引用不存在的 models.UserResp
+	// 先前手寫的 app/models/user.go 只有 User 時照樣生成，service 與 controller 引用不存在的 models.UserResp。
+	// 只列生成的 controller / router / service 的程式碼真的引用的名稱。先前還要求 model 本體型別、
+	// New<Name>Service 與 Err<Name>NotFound：沒有任何生成的程式碼用到，卻擋下名稱不同但能編譯的手寫檔案
 	c := g.camel()
 	for _, need := range []struct {
 		file, hint string
 		names      []string
 	}{
-		{filepath.Join("app", "models", g.lower()+".go"), "model", []string{c, "Create" + c + "Req", "Update" + c + "Req", c + "Resp", c + "ListResp"}},
-		{filepath.Join("app", "services", g.lower()+"_service.go"), "service", []string{c + "Service", "New" + c + "Service",
-			"Err" + c + "NotFound", "Err" + c + "Invalid", "Err" + c + "NotImplemented", "Err" + c + "Internal"}},
+		{filepath.Join("app", "models", g.lower()+".go"), "model", []string{"Create" + c + "Req", "Update" + c + "Req", c + "Resp", c + "ListResp"}},
+		{filepath.Join("app", "services", g.lower()+"_service.go"), "service", []string{c + "Service",
+			"Err" + c + "Invalid", "Err" + c + "NotImplemented", "Err" + c + "Internal"}},
 	} {
 		if !fileExists(g.dir(need.file)) {
 			continue
@@ -218,14 +222,25 @@ func (g generator) controller() error {
 	fmt.Printf("   Next steps:\n")
 	fmt.Printf("   1. Edit routers/router.go → add to Setup: Register%sRoutes(r)\n", g.camel())
 	fmt.Printf("   2. Implement app/services/%s_service.go (endpoints answer 501 until then)\n", g.lower())
-	fmt.Printf("   3. Inject the service; db and log have to be passed down from main.go, three places to edit:\n")
+	// 已有測試呼叫 Setup(r) 時那裡也要跟著改（hyp api 內附 routers/router_contract_test.go）。
+	// 先前只列三處，照做之後測試編不過
+	contractTest := ""
+	if data, err := os.ReadFile(g.dir("routers", "router_contract_test.go")); err == nil && strings.Contains(string(data), "Setup(") {
+		contractTest = "        routers/router_contract_test.go    its Setup(r) call takes the same arguments (nil, nil is enough there)\n"
+	}
+	places := "three"
+	if contractTest != "" {
+		places = "four"
+	}
+	fmt.Printf("   3. Inject the service; db and log have to be passed down from main.go, %s places to edit:\n", places)
 	fmt.Printf("        main.go              routers.Setup(app.Server().Router(), db, log)\n")
 	fmt.Printf("        routers/router.go    Setup(r, db, log) → Register%sRoutes(r, db, log)\n", g.camel())
 	fmt.Printf("        routers/%s.go    take db and log, build the controller with services.New%sService(db, log)\n", g.lower(), g.camel())
+	fmt.Print(contractTest)
 	if setupCreated {
 		fmt.Printf("   4. In main.go → call: routers.Setup(app.Server().Router())\n")
 	}
-	tidyHint()
+	g.tidyIfNeeded()
 	return nil
 }
 
@@ -236,7 +251,7 @@ func (g generator) model() error {
 	c := g.camel()
 	fmt.Printf("✅ Generated: app/models/%s.go\n", g.lower())
 	fmt.Printf("   Includes: %s, Create%sReq, Update%sReq, %sResp, %sListResp\n", c, c, c, c, c)
-	tidyHint()
+	g.tidyIfNeeded()
 	return nil
 }
 
@@ -248,7 +263,7 @@ func (g generator) service() error {
 	if !fileExists(g.dir("app", "models", g.lower()+".go")) {
 		fmt.Printf("   It uses models.%sResp and friends: run hyp generate model %s\n", g.camel(), g.lower())
 	}
-	tidyHint()
+	g.tidyIfNeeded()
 	return nil
 }
 
@@ -318,7 +333,8 @@ func (g generator) requireModule(path, genType, project string) error {
 		return err
 	}
 	for _, r := range f.Require {
-		if r.Mod.Path == path {
+		// 間接依賴不算：先前 go.mod 裡有 "google.golang.org/grpc // indirect" 的 API 專案被當成 gRPC 專案
+		if r.Mod.Path == path && !r.Indirect {
 			return nil
 		}
 	}
@@ -328,6 +344,74 @@ func (g generator) requireModule(path, genType, project string) error {
 // tidyHint：生成的程式碼可能 import 專案還沒用到的套件（CLI 專案裡的 hidb、bun）
 func tidyHint() {
 	fmt.Printf("   If the build reports a missing module or go.sum entry: go mod tidy\n")
+}
+
+// needsTidy 判斷 go list 的輸出是否代表「go.mod 已要求該 module，只是 go.sum 少了它的相依」。
+// 只認「某個被 import 的套件」缺 go.sum 這一種：module 根本沒被 require 時（離線、尚未 go get）tidy 要連網；
+// require 了還沒用到的 module 缺 go.sum（missing go.sum entry for go.mod file）時 tidy 會把那條 require 拿掉。
+// 這兩種都留給使用者決定
+func needsTidy(goListOutput []byte) bool {
+	return bytes.Contains(goListOutput, []byte("missing go.sum entry for module providing package"))
+}
+
+// tidyIfNeeded 生成的程式碼引入了 go.sum 沒有的套件時代為執行 go mod tidy，否則只印提示。
+// 先前一律只印提示：web 專案（go.sum 沒有 pkg/hidb 的相依）在 hyp generate controller 之後
+// go build / hyp lint / hyp context / hyp migrate 全部失敗，Go 建議的 go get …@v0.9.2 還是錯的
+func (g generator) tidyIfNeeded() {
+	list := exec.Command("go", "list", "-e", "-deps", "-f", "{{with .Error}}{{.Err}}{{end}}", "./...")
+	list.Dir = g.dir()
+	out, _ := list.CombinedOutput()
+	if !needsTidy(out) {
+		tidyHint()
+		return
+	}
+	before, _ := os.ReadFile(g.dir("go.mod"))
+	tidy := exec.Command("go", "mod", "tidy")
+	tidy.Dir = g.dir()
+	if msg, err := tidy.CombinedOutput(); err != nil {
+		fmt.Printf("   ⚠️  go.sum lacks modules the generated code needs and `go mod tidy` failed (%v):\n%s", err, indentLines(string(msg), "      "))
+		fmt.Printf("   The project will not build until go mod tidy succeeds.\n")
+		return
+	}
+	fmt.Printf("   Ran go mod tidy: go.sum lacked modules the generated code imports.\n")
+	// tidy 整理整份 go.mod：剛 go get、還沒 import 的套件也被拿掉。先前畫面沒有提到
+	after, _ := os.ReadFile(g.dir("go.mod"))
+	if dropped := droppedRequires(before, after); len(dropped) > 0 {
+		fmt.Printf("   ⚠️  go mod tidy also removed requires nothing imports yet: %s\n", strings.Join(dropped, ", "))
+		fmt.Printf("      go get them again when you start using them.\n")
+	}
+}
+
+// droppedRequires 列出 before 的 go.mod 有、after 沒有的 require（path@version，依 before 的順序）
+func droppedRequires(before, after []byte) []string {
+	bf, err := modfile.Parse("go.mod", before, nil)
+	if err != nil {
+		return nil
+	}
+	af, err := modfile.Parse("go.mod", after, nil)
+	if err != nil {
+		return nil
+	}
+	kept := map[string]bool{}
+	for _, r := range af.Require {
+		kept[r.Mod.Path] = true
+	}
+	var dropped []string
+	for _, r := range bf.Require {
+		if !kept[r.Mod.Path] {
+			dropped = append(dropped, r.Mod.Path+"@"+r.Mod.Version)
+		}
+	}
+	return dropped
+}
+
+// indentLines 每一行前面加上 prefix
+func indentLines(s, prefix string) string {
+	s = strings.TrimRight(s, "\r\n")
+	if s == "" {
+		return ""
+	}
+	return prefix + strings.ReplaceAll(s, "\n", "\n"+prefix) + "\n"
 }
 
 func fileExists(path string) bool {

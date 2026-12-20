@@ -366,7 +366,8 @@ func (r *Router) MethodNotAllowed(handler hypcontext.HandlerFunc) {
 
 // NoSchema 宣告某條路由刻意不寫 Schema，並留下理由（例如 webhook 的 body 由對方的簽名驗證處理、
 // 第三方 handler）。Schema Lint 不再對它回報 no_schema，也不算進覆蓋率；manifest 的 lint 區段
-// 會列出這條路由與理由。path 是完整路徑（含 Group 前綴），method 不分大小寫。
+// 會列出這條路由與理由。path 是完整路徑（含 Group 前綴；只拿到 *Group 時用 Group.NoSchema），
+// method 不分大小寫，"ANY" 涵蓋這個路徑的所有方法（r.Any 註冊的路由）。
 // 理由不可為空：排除一條路由是要留下紀錄的決定。
 // 先前沒有任何方式排除：有一條這樣的路由，hyp lint 這個 CI gate 就永遠失敗
 func (r *Router) NoSchema(method, path, reason string) {

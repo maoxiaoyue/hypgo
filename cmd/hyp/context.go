@@ -183,6 +183,20 @@ func existingManifestHint(cmd *cobra.Command) string {
 	return "gRPC projects write .hyp/context.yaml when they start: read that file instead of running hyp context"
 }
 
+// collectBaseEnv 回傳去掉收集模式變數（HYPGO_MANIFEST_OUT / HYPGO_MIGRATE_OUT / HYPGO_MIGRATE_DIALECT）的環境
+func collectBaseEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(name) {
+		case "HYPGO_MANIFEST_OUT", "HYPGO_MIGRATE_OUT", "HYPGO_MIGRATE_DIALECT":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 // runToCollect 編譯 pkg 並以 env 執行它（hyp context / lint / migrate 共用）；
 // timeoutHint 與 failHint 接在逾時、失敗的錯誤訊息後面
 func runToCollect(cmd *cobra.Command, dir, pkg string, env []string, timeoutHint, failHint string) error {
@@ -221,7 +235,9 @@ func runToCollect(cmd *cobra.Command, dir, pkg string, env []string, timeoutHint
 	run := exec.CommandContext(ctx, bin)
 	run.Dir = dir
 	// 只為取得路由 / model，不解密 ${secret:name}：CI 不需要持有解密金鑰
-	run.Env = append(append(os.Environ(), env...), secret.OptionalEnv+"=1")
+	// 繼承的環境先拿掉其他收集模式的變數：殘留的 HYPGO_MIGRATE_OUT 讓 server.Start() 先走 migrate
+	// 那一支，hyp context / hyp lint 回報「沒有呼叫 server.Start()」，還在殘留的路徑寫出 schema 檔
+	run.Env = append(append(collectBaseEnv(os.Environ()), env...), secret.OptionalEnv+"=1")
 	run.Stdout, run.Stderr = &output, &output
 	run.WaitDelay = 5 * time.Second
 	err = run.Run()

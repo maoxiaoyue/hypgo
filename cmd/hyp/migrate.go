@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -412,6 +413,17 @@ func runMigrateDiff(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(out, "Can fail on existing data (needs --allow-risky):%s%s\n", list(risky), mysqlNote)
 		}
 		fmt.Fprintf(out, "\n-- up\n%s\n-- down\n%s\nDry run: no files were written and the snapshot is unchanged.\n", up, down)
+		// 真正執行會被拒絕時 dry run 也回非零，才能當成 CI 檢查。先前一律 exit 0
+		var flags []string
+		if len(destructive) > 0 && !allowDestructive {
+			flags = append(flags, "--allow-destructive")
+		}
+		if len(risky) > 0 && !allowRisky {
+			flags = append(flags, "--allow-risky")
+		}
+		if len(flags) > 0 {
+			return fmt.Errorf("dry run: hyp migrate diff would refuse this migration without %s", strings.Join(flags, " "))
+		}
 		return nil
 	}
 
@@ -469,6 +481,42 @@ func runMigrateDiff(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// snapshotNameDiff 只以名稱比對快照與目前的 model：表與欄位的增減（方言不同時型別無法比對）
+func snapshotNameDiff(old *migrate.Snapshot, tables []migrate.TableSchema) []string {
+	var out []string
+	now := map[string]bool{}
+	for _, t := range tables {
+		now[t.Name] = true
+		prev, ok := old.Tables[t.Name]
+		if !ok {
+			out = append(out, "add table "+t.Name)
+			continue
+		}
+		had, has := map[string]bool{}, map[string]bool{}
+		for _, c := range prev.Columns {
+			had[c.Name] = true
+		}
+		for _, c := range t.Columns {
+			has[c.Name] = true
+			if !had[c.Name] {
+				out = append(out, "add column "+t.Name+"."+c.Name)
+			}
+		}
+		for _, c := range prev.Columns {
+			if !has[c.Name] {
+				out = append(out, "drop column "+t.Name+"."+c.Name)
+			}
+		}
+	}
+	for name := range old.Tables {
+		if !now[name] {
+			out = append(out, "drop table "+name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func runMigrateSnapshot(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 	t, err := resolveMigrateTarget(cmd)
@@ -486,7 +534,20 @@ func runMigrateSnapshot(cmd *cobra.Command, args []string) error {
 
 	// 重設基準會吸收還沒產生 migration 的變更：之後 diff 回報沒有變更，那些變更不會再有 SQL。
 	// 這是這個命令的用途，但先前完全沒有提示，容易被當成「存檔」
-	if old := t.snapshot; len(old.Tables) > 0 && old.CheckDialect(t.dialect) == nil {
+	old := t.snapshot
+	if len(old.Tables) > 0 && old.Dialect != "" && old.Dialect != t.dialect {
+		// 換方言時欄位型別無法比對，但表與欄位的增減仍然看得出來。先前這條路徑完全沒有提示，
+		// 而方言不符的錯誤訊息正是叫人來執行這個命令
+		fmt.Fprintf(out, "Warning: the snapshot's dialect changes from %s to %s; column types are not compared across dialects.\n", old.Dialect, t.dialect)
+		if pending := snapshotNameDiff(old, tables); len(pending) > 0 {
+			fmt.Fprintf(out, "Warning: %d table/column change(s) had no migration yet and are now part of the baseline; hyp migrate diff will not generate SQL for them:\n", len(pending))
+			for _, c := range pending {
+				fmt.Fprintf(out, "  • %s\n", c)
+			}
+			fmt.Fprintln(out, "If the database does not have them yet, restore the snapshot file (git checkout) and run hyp migrate diff with the old dialect first.")
+		}
+	}
+	if len(old.Tables) > 0 && old.CheckDialect(t.dialect) == nil {
 		if pending := migrate.Diff(tables, old); len(pending) > 0 {
 			fmt.Fprintf(out, "Warning: %d change(s) had no migration yet and are now part of the baseline; hyp migrate diff will not generate SQL for them:\n", len(pending))
 			for _, c := range pending {

@@ -56,6 +56,7 @@ func TestEdgeFindings(t *testing.T) {
 		"POST /inline/x":            KindInputMismatch,
 		"POST /param-group":         KindInputMismatch, // 參數傳入的 group 解析不到
 		"POST /reassigned":          KindInputMismatch, // 變數值不唯一
+		"POST /mw-unknown":          KindNoBindInput,   // 前面 handler 的追不到不算
 	}
 	for route, kind := range want {
 		if kinds[route] != kind {
@@ -74,7 +75,7 @@ func TestEdgeSkipped(t *testing.T) {
 	routes := skippedRoutes(rep)
 	for _, route := range []string{
 		"? /var-method", "POST /generic-helper", "POST /interface", "POST /method-value",
-		"POST /any-input", "POST /gen-t", "POST /factory",
+		"POST /any-input", "POST /gen-t",
 	} {
 		if _, ok := routes[route]; !ok {
 			t.Errorf("%s should be skipped; skipped = %v", route, routes)
@@ -105,6 +106,7 @@ func TestEdgeCorrectRoutesPass(t *testing.T) {
 		"POST /helper", "POST /chain", "POST /handler-arg", "POST /alias", "POST /ptr-alias",
 		"POST /alias-input", "POST /pointer-input", "POST /slice", "POST /nil-input",
 		"GET /get-unknown",
+		"POST /factory", // 工廠只有一個 return、回傳具名函式 rightBind（先前略過）
 	} {
 		if k, ok := kinds[route]; ok {
 			t.Errorf("%s reported as %s", route, k)
@@ -113,9 +115,9 @@ func TestEdgeCorrectRoutesPass(t *testing.T) {
 			t.Errorf("%s skipped: %s", route, r)
 		}
 	}
-	// 15 條 finding + 8 條通過（/nil-input 沒有 Input；GET /get-unknown 沒有東西可驗證，都不計入）
-	if rep.Analyzed != 15+8 {
-		t.Errorf("Analyzed = %d, want 23", rep.Analyzed)
+	// 16 條 finding + 10 條通過（/nil-input 沒有 Input；GET /get-unknown 沒有東西可驗證，都不計入）
+	if rep.Analyzed != 16+10 {
+		t.Errorf("Analyzed = %d, want 26", rep.Analyzed)
 	}
 }
 
@@ -160,5 +162,48 @@ func TestFormatGreenCheckOnlyWhenSomethingWasVerified(t *testing.T) {
 		if got := strings.Contains(Format(&c.rep), "✓"); got != c.green {
 			t.Errorf("%s: green = %v, want %v", c.name, got, c.green)
 		}
+	}
+}
+
+// 前面的 handler 只提供「有綁定」的證據。先前它把 c 傳給追不到的函式時，後面沒綁定的 handler
+// 被列為略過（不加 --strict 即通過）；工廠函式回傳的綁定閉包則看不到，被報成 no_bindinput
+func TestEarlierHandlersOnlyAddBindings(t *testing.T) {
+	rep := analyzeEdge(t)
+	kinds, skipped := findingKinds(rep), skippedRoutes(rep)
+	if kinds["POST /mw-unknown"] != KindNoBindInput {
+		t.Errorf("/mw-unknown: want %s, got finding %q, skipped %q", KindNoBindInput, kinds["POST /mw-unknown"], skipped["POST /mw-unknown"])
+	}
+	if k, s := kinds["POST /mw-factory-bind"], skipped["POST /mw-factory-bind"]; k != "" || s != "" {
+		t.Errorf("/mw-factory-bind binds in the closure the factory returns: got finding %q, skipped %q", k, s)
+	}
+	if kinds["POST /last-unknown"] != "" || skipped["POST /last-unknown"] == "" {
+		t.Errorf("/last-unknown: the last handler's untraceable call must still skip: finding %q, skipped %q", kinds["POST /last-unknown"], skipped["POST /last-unknown"])
+	}
+}
+
+// 讀取類路由的 handler 把 c 傳給追不到的函式：無法判定也不算錯，但要計數。
+// 先前完全不出現在報告裡
+func TestUnverifiedReadRoutesAreCounted(t *testing.T) {
+	rep := analyzeEdge(t)
+	if rep.Unverified != 1 {
+		t.Errorf("Unverified = %d, want 1 (GET /get-unknown)", rep.Unverified)
+	}
+	if out := Format(rep); !strings.Contains(out, "1 條讀取類路由") {
+		t.Errorf("the report should mention it:\n%s", out)
+	}
+	if out := Format(&Report{Unverified: 2}); strings.Contains(out, "未找到宣告 Input 的 Schema 路由") {
+		t.Errorf("routes were found, they just could not be verified:\n%s", out)
+	}
+}
+
+// AnalyzeFrom：位置相對於 base（module 根目錄），不是載入目錄。
+// 先前帶套件參數時 CLI 以目前目錄載入：在 routers/ 下印 extra.go:51，在根目錄印 routers/extra.go:51
+func TestAnalyzeFromReportsPositionsFromBase(t *testing.T) {
+	rep, err := AnalyzeFrom("testdata", "testdata/edge", ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) == 0 || !strings.HasPrefix(rep.Findings[0].Pos, "edge/handlers.go:") {
+		t.Errorf("positions should be relative to the base: %+v", rep.Findings)
 	}
 }

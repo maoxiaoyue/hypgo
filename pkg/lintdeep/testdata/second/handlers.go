@@ -77,7 +77,7 @@ func Register(r *router.Router, ctrl Ctrl) {
 	r.Schema(schema.Route{Method: "POST", Path: "/mw-binds-wrong", Input: Req{}}).Handle(bindFirstWrong, noBind)  // mismatch
 	r.Schema(schema.Route{Method: "POST", Path: "/mw-factory", Input: Req{}}).Handle(factory(), noBind)           // no_bindinput
 	r.Schema(schema.Route{Method: "POST", Path: "/mw-factory-binds", Input: Req{}}).Handle(factory(), varRight)   // 通過
-	r.Schema(schema.Route{Method: "POST", Path: "/last-factory", Input: Req{}}).Handle(bindFirstWrong, factory()) // skipped
+	r.Schema(schema.Route{Method: "POST", Path: "/last-factory", Input: Req{}}).Handle(bindFirstWrong, factory()) // mismatch
 
 	r.Schema(schema.Route{Method: "POST", Path: "/var-right", Input: Req{}}).Handle(varRight)  // 通過
 	r.Schema(schema.Route{Method: "POST", Path: "/var-wrong", Input: Req{}}).Handle(varWrong)  // mismatch

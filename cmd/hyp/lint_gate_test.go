@@ -57,16 +57,25 @@ func TestLintDoesNotPassAnEmptyProject(t *testing.T) {
 
 	// 一條路由都沒有
 	lintApp(t, "")
+	// 先前只有 --strict 才失敗（它同時讓所有資訊級發現失敗，無法單獨開啟），--json 回 "ok": true
 	out, err := runLintOut(t)
-	if err != nil {
-		t.Fatalf("no routes without --strict should not fail: %v", err)
+	if err == nil {
+		t.Error("a project that registered no routes should fail the gate")
 	}
 	if strings.Contains(out, "✓") || !strings.Contains(out, "沒有註冊任何路由") {
 		t.Errorf("an empty project must not be reported as passing:\n%s", out)
 	}
-	if _, err := runLintOut(t, "--strict"); err == nil {
-		t.Error("--strict should fail when the project registered no routes")
+	if out, err := runLintOut(t, "--json"); err == nil || !strings.Contains(out, `"kind": "no_routes"`) || !strings.Contains(out, `"ok": false`) {
+		t.Errorf("--json should carry a no_routes warning and ok=false: %v\n%s", err, out)
 	}
+
+	// 只提供靜態檔案的專案不是「沒有路由」（靜態路由不列在 manifest 的 routes）
+	os.MkdirAll("public", 0o755)
+	lintApp(t, `	app.Static("/static", "public")`)
+	if out, err := runLintOut(t, "--strict"); err != nil || strings.Contains(out, "✓") || !strings.Contains(out, "靜態檔案") {
+		t.Errorf("static files only: %v\n%s", err, out)
+	}
+	lintApp(t, "")
 	if out, _ := runLintOut(t, "--quiet"); !strings.Contains(out, "nothing to check") {
 		t.Errorf("--quiet: %q", out)
 	}
@@ -81,7 +90,15 @@ func TestLintDoesNotPassAnEmptyProject(t *testing.T) {
 		t.Errorf("ignored routes only:\n%s", out)
 	}
 
-	// 有可檢查的路由時照常顯示 ✓
+	// 有可檢查的路由時照常顯示 ✓。環境裡殘留的 HYPGO_MIGRATE_OUT 不影響：先前專案走進 migrate 那一支，
+	// lint 回報「沒有呼叫 server.Start()」，還在殘留的路徑寫出 schema 檔
+	leftover := filepath.Join(t.TempDir(), "leftover.json")
+	t.Setenv("HYPGO_MIGRATE_OUT", leftover)
+	defer func() {
+		if _, err := os.Stat(leftover); err == nil {
+			t.Error("the leftover HYPGO_MIGRATE_OUT was passed on to the project")
+		}
+	}()
 	lintApp(t, `	app.Schema(schema.Route{Method: "GET", Path: "/api/a", Summary: "a", Output: out{}}).Handle(h)`)
 	if out, err := runLintOut(t); err != nil || !strings.Contains(out, "✓") || !strings.Contains(out, "1/1") {
 		t.Errorf("a complete project: %v\n%s", err, out)

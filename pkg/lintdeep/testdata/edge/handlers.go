@@ -72,6 +72,9 @@ func (Gen[T]) Wrong(c *hypcontext.Context) { var o Other; c.BindInput(&o) }
 func (Gen[T]) ByT(c *hypcontext.Context)   { var v []T; c.BindInput(&v) }
 
 func factory() hypcontext.HandlerFunc { return rightBind }
+func factoryBind() hypcontext.HandlerFunc {
+	return func(c *hypcontext.Context) { var r Req; c.BindInput(&r) }
+}
 
 // ── 路由 ──
 
@@ -127,7 +130,12 @@ func Register(r *router.Router, ctrl Ctrl, parent *router.Group) {
 	r.Schema(schema.Route{Method: "POST", Path: "/gen-t", Input: Req{}}).Handle(gen.ByT)       // skipped
 
 	// handler 無法定位
-	r.Schema(schema.Route{Method: "POST", Path: "/factory", Input: Req{}}).Handle(factory()) // skipped
+	r.Schema(schema.Route{Method: "POST", Path: "/factory", Input: Req{}}).Handle(factory()) // 通過
+
+	// 前面的 handler：只提供「有綁定」的證據
+	r.Schema(schema.Route{Method: "POST", Path: "/mw-unknown", Input: Req{}}).Handle(ctrl.viaInterface, noBind)   // no_bindinput
+	r.Schema(schema.Route{Method: "POST", Path: "/mw-factory-bind", Input: Req{}}).Handle(factoryBind(), noBind)  // ok
+	r.Schema(schema.Route{Method: "POST", Path: "/last-unknown", Input: Req{}}).Handle(noBind, ctrl.viaInterface) // skipped
 
 	// Group 前綴
 	api := r.NewGroup("/api/v1")

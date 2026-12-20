@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/maoxiaoyue/hypgo/pkg/config"
+	hypcontext "github.com/maoxiaoyue/hypgo/pkg/context"
 	"github.com/maoxiaoyue/hypgo/pkg/manifest"
 	"github.com/maoxiaoyue/hypgo/pkg/router"
 )
@@ -72,7 +73,9 @@ func TestConfigWarningsReachManifestAndLint(t *testing.T) {
 	// 乾淨的設定不影響 lint
 	os.WriteFile("config.yaml", []byte("server:\n  addr: :9443\n"), 0o644)
 	cfg, _ = config.LoadConfig("config.yaml")
-	m = manifest.NewCollector(router.New(), cfg).Collect()
+	r := router.New()
+	r.GET("/health", func(*hypcontext.Context) {}) // 一條路由都沒有時 hyp lint 本來就失敗
+	m = manifest.NewCollector(r, cfg).Collect()
 	manifest.SaveToFile(filepath.Join(".hyp", "context.yaml"), m, "yaml")
 	if err := runHyp(t, "lint", "--no-refresh"); err != nil {
 		t.Errorf("a clean config should not fail lint: %v", err)

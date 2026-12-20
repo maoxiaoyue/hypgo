@@ -185,6 +185,12 @@ func (g *Group) Any(relativePath string, handlers ...hypcontext.HandlerFunc) IRo
 	return g.returnObj()
 }
 
+// NoSchema 同 Router.NoSchema，路徑相對於這個 Group。
+// 先前只有 Router 上有：只拿到 *Group 的註冊函式無法使用，路徑還得自己寫完整前綴
+func (g *Group) NoSchema(method, relativePath, reason string) {
+	g.router.NoSchema(method, joinPaths(g.basePath, relativePath), reason)
+}
+
 // Match 註冊指定多個 HTTP 方法的路由（方法名稱同 Handle：先轉成大寫，空字串或含非法字元時 panic）
 func (g *Group) Match(methods []string, relativePath string, handlers ...hypcontext.HandlerFunc) IRoutes {
 	for _, method := range methods {

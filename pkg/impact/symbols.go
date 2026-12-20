@@ -150,6 +150,9 @@ type usageIndex struct {
 	packages map[string]map[string]bool // 符號 → 引用它的套件
 	byPkg    map[string]map[string]bool // 套件 → 它用到的符號
 	byFile   map[string]map[string]bool // 檔案（絕對路徑）→ 它用到的符號
+	// through 檔案 → 它是經由哪個檔案（同套件內引用了目標的檔案，相對於專案根目錄）連到目標的；
+	// 直接引用目標的檔案不在這裡
+	through map[string]string
 }
 
 // scanUsage 掃描 import 目標套件的所有檔案，統計 pkg.Symbol 的引用。

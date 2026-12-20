@@ -12,6 +12,7 @@ import (
 
 	"github.com/maoxiaoyue/hypgo/pkg/scaffold"
 	"github.com/maoxiaoyue/hypgo/pkg/secret"
+	"github.com/maoxiaoyue/hypgo/pkg/testgen"
 	"github.com/spf13/cobra"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -633,6 +634,12 @@ func runNew(t projectTarget) error {
 		return err
 	}
 
+	// 與 hyp api 相同，附上 routers.Setup 的 contract 測試骨架（預設 t.Skip）。
+	// 先前 web 專案沒有任何測試檔
+	if _, err := testgen.GenerateForFile(filepath.Join(projectName, "routers", "router.go"), testgen.DefaultOptions()); err != nil {
+		return fmt.Errorf("failed to create routers/router_contract_test.go: %w", err)
+	}
+
 	// 創建主程序文件（呼叫 routers.Setup）
 	if err := createMainFile(projectName, t.module); err != nil {
 		return err
@@ -718,8 +725,8 @@ server:
     key_file: ""
 
 database:
-  driver: mysql  # mysql, postgres, tidb, redis
-  dsn: "user:password@tcp(localhost:3306)/database?charset=utf8mb4&parseTime=True&loc=Local"
+  driver: postgres  # postgres, mysql, tidb（與 hyp api 的預設相同）
+  dsn: "postgres://user:password@localhost:5432/database?sslmode=disable"  # mysql: user:password@tcp(localhost:3306)/database?charset=utf8mb4&parseTime=True&loc=Local
   max_idle_conns: 10
   max_open_conns: 100
   redis:

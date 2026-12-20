@@ -21,12 +21,14 @@ type RouteImpact struct {
 	Direct bool   `json:"direct"` // true：handler、註冊位置或宣告的型別就在這個檔案
 	// Via 說明這條路由與目標檔案的關係有多近：
 	//   direct   宣告在這個檔案（Direct 為 true）
-	//   uses     handler 或註冊位置所在的檔案引用了這個檔案的符號
+	//   uses     handler 或註冊位置所在的檔案引用了這個檔案的符號，或引用了同套件內用到這個檔案的檔案（Through）
 	//   package  只是 handler 或註冊位置在受影響的套件裡，沒有引用這個檔案（方法呼叫不追蹤）
 	//   possible 只有路徑結尾相同，可能在這個檔案註冊
-	Via    string   `json:"via"`
-	Uses   []string `json:"uses,omitempty"` // Via 為 uses 時，那個檔案用到的符號
-	Reason string   `json:"reason"`
+	Via  string   `json:"via"`
+	Uses []string `json:"uses,omitempty"` // Via 為 uses 時，那個檔案用到的符號
+	// Through 不是直接引用時，中間那個檔案（與目標同套件、引用了目標；Uses 是它的符號）
+	Through string `json:"through,omitempty"`
+	Reason  string `json:"reason"`
 }
 
 // 路由與目標檔案的關係（RouteImpact.Via）
@@ -96,6 +98,9 @@ func (r *ImpactReport) applyRoutes(p *project, decls *fileDecls, reach reachabil
 				rel = file
 			}
 			fu := fileUse{file: filepath.ToSlash(rel), uses: uses}
+			if usage != nil {
+				fu.through = usage.through[file]
+			}
 			if info.name != "" {
 				if affected[info.name] == nil {
 					affected[info.name] = map[string]bool{}
@@ -138,8 +143,8 @@ func (r *ImpactReport) applyRoutes(p *project, decls *fileDecls, reach reachabil
 			r.Routes = append(r.Routes, RouteImpact{Route: label, Via: ViaPossible, Reason: "possibly registered in this file (only the end of the path matches)"})
 			continue
 		}
-		if reason, uses := usingRouteReason(usingFuncs, usingRegistered, route.HandlerNames, route.Method, route.Path, route.Command); reason != "" {
-			r.Routes = append(r.Routes, RouteImpact{Route: label, Via: ViaUses, Uses: uses, Reason: reason})
+		if reason, fu := usingRouteReason(usingFuncs, usingRegistered, route.HandlerNames, route.Method, route.Path, route.Command); reason != "" {
+			r.Routes = append(r.Routes, RouteImpact{Route: label, Via: ViaUses, Uses: fu.uses, Through: fu.through, Reason: reason})
 			continue
 		}
 		if reason := indirectRouteReason(affected, registered, route.HandlerNames, route.Method, route.Path, route.Command); reason != "" {
@@ -155,23 +160,36 @@ func (r *ImpactReport) applyRoutes(p *project, decls *fileDecls, reach reachabil
 type fileUse struct {
 	file string   // 相對於專案根目錄
 	uses []string // 用到的符號
+	// through 非空時 uses 是這個檔案（與目標同套件、引用了目標）的符號，不是目標自己的
+	through string
+}
+
+// what 說明這個檔案用到什麼
+func (fu fileUse) what() string {
+	if fu.through != "" {
+		return limitList(fu.uses, 4) + " from " + fu.through + " (which uses this file)"
+	}
+	return limitList(fu.uses, 4)
 }
 
 // usingRouteReason 判斷路由的 handler 或註冊位置是否在「引用了目標檔案符號」的檔案裡
-func usingRouteReason(usingFuncs map[string]map[string]fileUse, usingRegistered []packageRoutes, handlers []string, method, routePath, command string) (string, []string) {
-	for _, h := range handlers {
-		if pkg, _, ok := strings.Cut(h, "."); ok {
-			if fu, found := usingFuncs[pkg][handlerFunc(h)]; found {
-				return fmt.Sprintf("handler %s is in %s, which uses %s", h, fu.file, limitList(fu.uses, 4)), fu.uses
+// 直接引用目標的檔案優先於經由同套件檔案連上的
+func usingRouteReason(usingFuncs map[string]map[string]fileUse, usingRegistered []packageRoutes, handlers []string, method, routePath, command string) (string, fileUse) {
+	for _, indirect := range []bool{false, true} {
+		for _, h := range handlers {
+			if pkg, _, ok := strings.Cut(h, "."); ok {
+				if fu, found := usingFuncs[pkg][handlerFunc(h)]; found && (fu.through != "") == indirect {
+					return fmt.Sprintf("handler %s is in %s, which uses %s", h, fu.file, fu.what()), fu
+				}
+			}
+		}
+		for _, pr := range usingRegistered {
+			if (pr.in.through != "") == indirect && matchRefs(pr.refs, method, routePath, command, handlers) != matchNone {
+				return fmt.Sprintf("registered in %s, which uses %s", pr.in.file, pr.in.what()), pr.in
 			}
 		}
 	}
-	for _, pr := range usingRegistered {
-		if matchRefs(pr.refs, method, routePath, command, handlers) != matchNone {
-			return fmt.Sprintf("registered in %s, which uses %s", pr.in.file, limitList(pr.in.uses, 4)), pr.in.uses
-		}
-	}
-	return "", nil
+	return "", fileUse{}
 }
 
 // closureSuffix 比對 runtime 名稱裡閉包與泛型實例的尾巴：routers.Setup.func1.2、pkg.F[...]

@@ -204,7 +204,8 @@ import (
 // @ai:output none
 // @ai:sideeffect 向 r 與全域 Schema Registry 註冊 5 條路由
 func Register{{.Name}}Routes(r *router.Router) {
-	// 注入 service 後端點才有實作（未注入時一律回 501）。db 與 log 要從 main.go 一路傳進來，共三處：
+	// 注入 service 後端點才有實作（未注入時一律回 501）。db 與 log 要從 main.go 一路傳進來，共三處
+	// （有測試呼叫 Setup(r) 時那裡也要跟著改）：
 	//   1. main.go：routers.Setup(app.Server().Router(), db, log)
 	//   2. routers/router.go：Setup 的簽名加上 db *hidb.Database、log *logger.Logger，
 	//      並改成 Register{{.Name}}Routes(r, db, log)
@@ -573,8 +574,8 @@ func main() {
 	// 註冊 CLI 命令 Schema（Protocol "cli"；供 hyp context / contract 理解命令介面）
 	commands.RegisterSchemas()
 
+	// 錯誤訊息已由 cobra 印出（Error: ...），這裡只設定結束碼
 	if err := commands.Execute(cfg); err != nil {
-		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
